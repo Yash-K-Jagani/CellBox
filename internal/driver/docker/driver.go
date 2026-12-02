@@ -338,14 +338,7 @@ func (d *Driver) WriteFile(ctx context.Context, sb *sandbox.Sandbox, filePath st
 		return fmt.Errorf("close tar writer: %w", err)
 	}
 
-	_, err := d.cli.CopyToContainer(ctx, sb.DriverID, client.CopyToContainerOptions{
-		DestinationPath: dir,
-		Content:         &buf,
-	})
-	if err != nil {
-		return fmt.Errorf("copy to container %s: %w", filePath, err)
-	}
-	return nil
+	return d.extractTarViaExec(ctx, sb, dir, &buf)
 }
 
 func (d *Driver) ListDir(ctx context.Context, sb *sandbox.Sandbox, dirPath string) ([]sandbox.FileEntry, error) {
@@ -396,13 +389,50 @@ func (d *Driver) ExportTar(ctx context.Context, sb *sandbox.Sandbox, srcPath str
 }
 
 func (d *Driver) ImportTar(ctx context.Context, sb *sandbox.Sandbox, dstPath string, r io.Reader) error {
-	_, err := d.cli.CopyToContainer(ctx, sb.DriverID, client.CopyToContainerOptions{
-		DestinationPath:           dstPath,
-		Content:                   r,
-		AllowOverwriteDirWithFile: true,
+	return d.extractTarViaExec(ctx, sb, dstPath, r)
+}
+
+func (d *Driver) extractTarViaExec(ctx context.Context, sb *sandbox.Sandbox, dstPath string, r io.Reader) error {
+	execCreate, err := d.cli.ExecCreate(ctx, sb.DriverID, client.ExecCreateOptions{
+		Cmd:          []string{"tar", "-xf", "-", "-C", dstPath},
+		WorkingDir:   "/",
+		AttachStdin:  true,
+		AttachStdout: true,
+		AttachStderr: true,
+		TTY:          false,
 	})
 	if err != nil {
-		return fmt.Errorf("import tar %s: %w", dstPath, err)
+		return fmt.Errorf("docker exec create for tar: %w", err)
+	}
+
+	attach, err := d.cli.ExecAttach(ctx, execCreate.ID, client.ExecAttachOptions{TTY: false})
+	if err != nil {
+		return fmt.Errorf("docker exec attach for tar: %w", err)
+	}
+	defer attach.Close()
+
+	stdinErrCh := make(chan error, 1)
+	go func() {
+		_, copyErr := io.Copy(attach.Conn, r)
+		_ = attach.CloseWrite()
+		stdinErrCh <- copyErr
+	}()
+
+	var stderrBuf bytes.Buffer
+	_, outErr := stdcopy.StdCopy(io.Discard, &stderrBuf, attach.Reader)
+	if stdinErr := <-stdinErrCh; stdinErr != nil {
+		return fmt.Errorf("stream tar stdin: %w", stdinErr)
+	}
+	if outErr != nil {
+		return fmt.Errorf("read tar exec output: %w", outErr)
+	}
+
+	inspect, err := d.cli.ExecInspect(ctx, execCreate.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("inspect tar exec: %w", err)
+	}
+	if inspect.ExitCode != 0 {
+		return fmt.Errorf("tar extract failed (exit %d): %s", inspect.ExitCode, strings.TrimSpace(stderrBuf.String()))
 	}
 	return nil
 }
