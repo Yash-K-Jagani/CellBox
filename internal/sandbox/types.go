@@ -42,6 +42,7 @@ func DefaultLimits() ResourceLimits {
 // SandboxConfig defines how a sandbox should be provisioned.
 type SandboxConfig struct {
 	ID                string            `json:"id,omitempty"`
+	Spec              string            `json:"spec,omitempty"`
 	Profile           string            `json:"profile,omitempty"`
 	Image             string            `json:"image,omitempty"`
 	WorkspaceHostPath string            `json:"workspace_host_path,omitempty"`

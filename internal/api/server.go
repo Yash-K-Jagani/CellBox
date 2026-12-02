@@ -1,23 +1,34 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
+	"cellbox/internal/audit"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/pool"
+	"cellbox/internal/proxy"
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
+	"cellbox/internal/ui"
 )
 
-// Server exposes CellBox over HTTP/JSON.
+// Server exposes CellBox over HTTP/JSON, SSE, and the embedded Web Dashboard.
 type Server struct {
 	mgr    *sandbox.Manager
 	pool   *pool.Pool
 	runner *interpreter.Runner
 	snaps  *snapshot.Manager
+	audit  *audit.Logger
+	proxy  *proxy.AllowlistProxy
+	apiKey string
 	mux    *http.ServeMux
 }
 
@@ -28,24 +39,56 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		pool:   p,
 		runner: runner,
 		snaps:  snaps,
+		audit:  audit.NewLogger(500),
 		mux:    http.NewServeMux(),
 	}
 	s.routes()
 	return s
 }
 
+// SetAPIKey enables Bearer token authentication on /v1/* endpoints.
+func (s *Server) SetAPIKey(key string) {
+	s.apiKey = key
+}
+
+// SetAuditLogger replaces the default audit logger.
+func (s *Server) SetAuditLogger(l *audit.Logger) {
+	if l != nil {
+		s.audit = l
+	}
+}
+
+// SetProxy attaches the egress proxy for live stats reporting.
+func (s *Server) SetProxy(p *proxy.AllowlistProxy) {
+	s.proxy = p
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.apiKey != "" && strings.HasPrefix(r.URL.Path, "/v1/") {
+		auth := r.Header.Get("Authorization")
+		expected := "Bearer " + s.apiKey
+		if subtle.ConstantTimeCompare([]byte(auth), []byte(expected)) != 1 {
+			writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
+			return
+		}
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
 func (s *Server) routes() {
+	s.mux.Handle("GET /", ui.Handler())
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
+	s.mux.HandleFunc("GET /v1/specs", s.handleListSpecs)
+	s.mux.HandleFunc("GET /v1/stats", s.handleStats)
+	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDestroySandbox)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExec)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/exec/stream", s.handleExecStream)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/files", s.handleWriteFile)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/files/batch", s.handleBatchWriteFiles)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/files", s.handleReadOrListFile)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/snapshots", s.handleCreateSnapshot)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/snapshots", s.handleListSnapshots)
@@ -60,6 +103,32 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleListSpecs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"specs": sandbox.ListSpecs(),
+	})
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	resp := map[string]any{
+		"driver":           s.mgr.Driver().Name(),
+		"active_sandboxes": len(s.mgr.List()),
+	}
+	if s.pool != nil {
+		resp["pool"] = s.pool.Stats()
+	}
+	if s.proxy != nil {
+		resp["proxy"] = s.proxy.Stats()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": s.audit.Recent(100),
+	})
+}
+
 func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	var cfg sandbox.SandboxConfig
 	if r.Body != nil && r.ContentLength != 0 {
@@ -69,6 +138,7 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	start := time.Now()
 	var sb *sandbox.Sandbox
 	var err error
 	if s.pool != nil {
@@ -77,9 +147,11 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		sb, err = s.mgr.Create(r.Context(), cfg)
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		s.audit.Record(audit.Event{Action: "sandbox.create", Detail: err.Error(), Status: "error", DurationMS: time.Since(start).Milliseconds()})
+		writeMappedError(w, err)
 		return
 	}
+	s.audit.Record(audit.Event{Action: "sandbox.create", SandboxID: sb.ID, Detail: sb.Profile, Status: "ok", DurationMS: time.Since(start).Milliseconds()})
 	writeJSON(w, http.StatusCreated, sb)
 }
 
@@ -110,6 +182,7 @@ func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
+	s.audit.Record(audit.Event{Action: "sandbox.destroy", SandboxID: id, Status: "ok"})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "destroyed", "id": id})
 }
 
@@ -139,12 +212,88 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		execReq.Timeout = time.Duration(req.TimeoutSec * float64(time.Second))
 	}
 
-	res, err := s.mgr.Exec(r.Context(), r.PathValue("id"), execReq)
+	id := r.PathValue("id")
+	res, err := s.mgr.Exec(r.Context(), id, execReq)
 	if err != nil {
+		s.audit.Record(audit.Event{Action: "sandbox.exec", SandboxID: id, Detail: err.Error(), Status: "error"})
 		writeMappedError(w, err)
 		return
 	}
+	s.audit.Record(audit.Event{
+		Action:     "sandbox.exec",
+		SandboxID:  id,
+		Detail:     fmt.Sprintf("exit=%d", res.ExitCode),
+		Status:     "ok",
+		DurationMS: res.Duration.Milliseconds(),
+	})
 	writeJSON(w, http.StatusOK, res)
+}
+
+type sseWriter struct {
+	mu      *sync.Mutex
+	w       http.ResponseWriter
+	flusher http.Flusher
+	stream  string
+}
+
+func (sw *sseWriter) Write(p []byte) (int, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	payload, _ := json.Marshal(map[string]string{
+		"stream": sw.stream,
+		"data":   string(p),
+	})
+	_, err := fmt.Fprintf(sw.w, "data: %s\n\n", payload)
+	if sw.flusher != nil {
+		sw.flusher.Flush()
+	}
+	if err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (s *Server) handleExecStream(w http.ResponseWriter, r *http.Request) {
+	var req execAPIRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	execReq := sandbox.ExecRequest{
+		Cmd:     req.Cmd,
+		Shell:   req.Shell,
+		WorkDir: req.WorkDir,
+		Env:     req.Env,
+		Stdin:   req.Stdin,
+	}
+	if req.TimeoutSec > 0 {
+		execReq.Timeout = time.Duration(req.TimeoutSec * float64(time.Second))
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	flusher, _ := w.(http.Flusher)
+
+	var mu sync.Mutex
+	outW := &sseWriter{mu: &mu, w: w, flusher: flusher, stream: "stdout"}
+	errW := &sseWriter{mu: &mu, w: w, flusher: flusher, stream: "stderr"}
+
+	id := r.PathValue("id")
+	code, err := s.mgr.ExecStream(r.Context(), id, execReq, outW, errW)
+
+	mu.Lock()
+	defer mu.Unlock()
+	endPayload := map[string]any{"exit_code": code}
+	if err != nil {
+		endPayload["error"] = err.Error()
+	}
+	b, _ := json.Marshal(endPayload)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	s.audit.Record(audit.Event{Action: "sandbox.exec_stream", SandboxID: id, Detail: fmt.Sprintf("exit=%d", code), Status: "ok"})
 }
 
 type writeFileAPIRequest struct {
@@ -163,11 +312,34 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("path is required"))
 		return
 	}
-	if err := s.mgr.WriteFile(r.Context(), r.PathValue("id"), req.Path, []byte(req.Content), req.Mode); err != nil {
+	id := r.PathValue("id")
+	if err := s.mgr.WriteFile(r.Context(), id, req.Path, []byte(req.Content), req.Mode); err != nil {
 		writeMappedError(w, err)
 		return
 	}
+	s.audit.Record(audit.Event{Action: "file.write", SandboxID: id, Detail: req.Path, Status: "ok"})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "path": req.Path})
+}
+
+func (s *Server) handleBatchWriteFiles(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Files map[string]string `json:"files"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	rawFiles := make(map[string][]byte, len(req.Files))
+	for k, v := range req.Files {
+		rawFiles[k] = []byte(v)
+	}
+	id := r.PathValue("id")
+	if err := s.mgr.WriteFiles(r.Context(), id, rawFiles); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "file.batch_write", SandboxID: id, Detail: fmt.Sprintf("%d files", len(rawFiles)), Status: "ok"})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "count": len(rawFiles)})
 }
 
 func (s *Server) handleReadOrListFile(w http.ResponseWriter, r *http.Request) {
@@ -201,11 +373,13 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil && r.ContentLength != 0 {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
-	snap, err := s.snaps.Create(r.Context(), r.PathValue("id"), body.Label)
+	id := r.PathValue("id")
+	snap, err := s.snaps.Create(r.Context(), id, body.Label)
 	if err != nil {
 		writeMappedError(w, err)
 		return
 	}
+	s.audit.Record(audit.Event{Action: "snapshot.create", SandboxID: id, Detail: snap.ID, Status: "ok"})
 	writeJSON(w, http.StatusCreated, snap)
 }
 
@@ -222,6 +396,7 @@ func (s *Server) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
+	s.audit.Record(audit.Event{Action: "snapshot.restore", SandboxID: id, Detail: snapID, Status: "ok"})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restored", "snapshot_id": snapID})
 }
 
@@ -248,9 +423,11 @@ func (s *Server) handleRunCode(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.runner.Run(r.Context(), cReq)
 	if err != nil {
+		s.audit.Record(audit.Event{Action: "code.run", SandboxID: req.SandboxID, Detail: err.Error(), Status: "error"})
 		writeMappedError(w, err)
 		return
 	}
+	s.audit.Record(audit.Event{Action: "code.run", SandboxID: res.SandboxID, Detail: res.Language, Status: "ok", DurationMS: res.Duration.Milliseconds()})
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -258,8 +435,10 @@ func writeMappedError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, sandbox.ErrInvalidRequest):
+	case errors.Is(err, sandbox.ErrInvalidRequest), errors.Is(err, sandbox.ErrUnsafePath):
 		writeError(w, http.StatusBadRequest, err)
+	case errors.Is(err, sandbox.ErrMaxSandboxesReached):
+		writeError(w, http.StatusTooManyRequests, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
 	}
@@ -274,3 +453,5 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+var _ io.Writer = (*sseWriter)(nil)

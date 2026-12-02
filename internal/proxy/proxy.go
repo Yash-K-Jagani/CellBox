@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +26,13 @@ type Config struct {
 	// SecretHeaders maps domain -> headerName -> headerValue for host-side secret injection on HTTP requests.
 	SecretHeaders map[string]map[string]string
 	DialTimeout   time.Duration
+	OnDecision    func(host string, allowed bool, reason string)
+}
+
+// Stats reports proxy allow/deny counts.
+type Stats struct {
+	Allowed int64 `json:"allowed"`
+	Denied  int64 `json:"denied"`
 }
 
 // AllowlistProxy is an HTTP/CONNECT proxy that enforces domain allowlists and blocks SSRF to private IPs.
@@ -34,6 +42,9 @@ type AllowlistProxy struct {
 	allowedDomains []string
 	secretHeaders  map[string]map[string]string
 	dialTimeout    time.Duration
+	onDecision     func(host string, allowed bool, reason string)
+	allowedCount   atomic.Int64
+	deniedCount    atomic.Int64
 	server         *http.Server
 	ln             net.Listener
 	// allowPrivateForTest is only for unit tests running local servers on 127.0.0.1.
@@ -54,6 +65,15 @@ func New(cfg Config) *AllowlistProxy {
 		allowedDomains: normalizeDomains(cfg.AllowedDomains),
 		secretHeaders:  cfg.SecretHeaders,
 		dialTimeout:    cfg.DialTimeout,
+		onDecision:     cfg.OnDecision,
+	}
+}
+
+// Stats returns the number of allowed and denied proxy requests.
+func (p *AllowlistProxy) Stats() Stats {
+	return Stats{
+		Allowed: p.allowedCount.Load(),
+		Denied:  p.deniedCount.Load(),
 	}
 }
 
@@ -162,6 +182,7 @@ func (p *AllowlistProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !p.isDomainAllowed(host) {
+		p.recordDecision(host, false, ErrHostNotAllowed.Error())
 		http.Error(w, ErrHostNotAllowed.Error(), http.StatusForbidden)
 		return
 	}
@@ -212,16 +233,30 @@ func (p *AllowlistProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, resp.Body)
 }
 
+func (p *AllowlistProxy) recordDecision(host string, allowed bool, reason string) {
+	if allowed {
+		p.allowedCount.Add(1)
+	} else {
+		p.deniedCount.Add(1)
+	}
+	if p.onDecision != nil {
+		p.onDecision(host, allowed, reason)
+	}
+}
+
 func (p *AllowlistProxy) dialValidated(ctx context.Context, host, port string) (net.Conn, error) {
 	if !p.isDomainAllowed(host) {
+		p.recordDecision(host, false, ErrHostNotAllowed.Error())
 		return nil, fmt.Errorf("%w: %s", ErrHostNotAllowed, host)
 	}
 
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
+		p.recordDecision(host, false, err.Error())
 		return nil, fmt.Errorf("resolve %s: %w", host, err)
 	}
 	if len(ips) == 0 {
+		p.recordDecision(host, false, "no IPs resolved")
 		return nil, fmt.Errorf("no IPs resolved for %s", host)
 	}
 
@@ -229,6 +264,7 @@ func (p *AllowlistProxy) dialValidated(ctx context.Context, host, port string) (
 	for _, ip := range ips {
 		ip = ip.Unmap()
 		if !p.allowPrivateForTest && isBlockedIP(ip) {
+			p.recordDecision(host, false, ErrBlockedIP.Error())
 			return nil, fmt.Errorf("%w: %s (%s)", ErrBlockedIP, host, ip.String())
 		}
 		if !validIP.IsValid() {
@@ -236,6 +272,7 @@ func (p *AllowlistProxy) dialValidated(ctx context.Context, host, port string) (
 		}
 	}
 
+	p.recordDecision(host, true, "allowed")
 	if p.dialContext != nil {
 		return p.dialContext(ctx, "tcp", net.JoinHostPort(validIP.String(), port))
 	}

@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"cellbox/internal/sandbox"
 )
@@ -17,15 +18,24 @@ type Config struct {
 	BaseConfig sandbox.SandboxConfig
 }
 
+// Stats reports warm pool hit/miss metrics.
+type Stats struct {
+	WarmHits   int64          `json:"warm_hits"`
+	ColdStarts int64          `json:"cold_starts"`
+	Idle       map[string]int `json:"idle"`
+}
+
 // Pool maintains pre-warmed ephemeral sandboxes for low-latency acquisition.
 type Pool struct {
-	mgr    *sandbox.Manager
-	cfg    Config
-	mu     sync.Mutex
-	idle   map[string][]*sandbox.Sandbox
-	closed bool
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	mgr        *sandbox.Manager
+	cfg        Config
+	mu         sync.Mutex
+	idle       map[string][]*sandbox.Sandbox
+	closed     bool
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	warmHits   atomic.Int64
+	coldStarts atomic.Int64
 }
 
 // New creates a new Pool backed by the given Manager.
@@ -76,12 +86,29 @@ func (p *Pool) Acquire(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbox
 			if !closed {
 				p.replenishAsync(context.Background(), prof)
 			}
+			p.warmHits.Add(1)
 			return sb, nil
 		}
 		p.mu.Unlock()
 	}
 
+	p.coldStarts.Add(1)
 	return p.mgr.Create(ctx, cfg)
+}
+
+// Stats returns a snapshot of pool hit/miss and idle counts.
+func (p *Pool) Stats() Stats {
+	p.mu.Lock()
+	idleCopy := make(map[string]int, len(p.idle))
+	for k, v := range p.idle {
+		idleCopy[k] = len(v)
+	}
+	p.mu.Unlock()
+	return Stats{
+		WarmHits:   p.warmHits.Load(),
+		ColdStarts: p.coldStarts.Load(),
+		Idle:       idleCopy,
+	}
 }
 
 // Release destroys a sandbox after use.
@@ -156,6 +183,7 @@ func (p *Pool) replenishAsync(ctx context.Context, profile string) {
 // canUseWarm returns true only when the request has no custom overrides that require fresh container creation.
 func canUseWarm(cfg sandbox.SandboxConfig) bool {
 	return cfg.ID == "" &&
+		(cfg.Spec == "" || cfg.Spec == "coding") &&
 		cfg.Image == "" &&
 		cfg.WorkspaceHostPath == "" &&
 		len(cfg.Env) == 0 &&

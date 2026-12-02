@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CellBox Studio — AI Agent Sandbox</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a26;
+      --panel-2: #192233;
+      --border: #263248;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .badge {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: rgba(59,130,246,0.16); color: #60a5fa; border: 1px solid rgba(59,130,246,0.35);
+    }
+    .stats-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      padding: 16px 24px 0;
+    }
+    .stat-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-val { font-size: 20px; font-weight: 700; margin-top: 2px; font-family: var(--mono); }
+    main {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 16px;
+      padding: 16px 24px 24px;
+    }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    h2 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+    select, input, textarea {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: var(--sans);
+      font-size: 13px;
+    }
+    textarea.code { font-family: var(--mono); min-height: 120px; resize: vertical; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); }
+    button.danger { background: rgba(239,68,68,0.16); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .sb-item {
+      padding: 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); cursor: pointer; display: flex; justify-content: space-between; align-items: center;
+    }
+    .sb-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .mono { font-family: var(--mono); font-size: 12px; }
+    pre.terminal {
+      margin: 0;
+      background: #070a10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      min-height: 160px;
+      max-height: 300px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .tab { background: transparent; color: var(--muted); padding: 6px 10px; }
+    .tab.active { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+    .list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow: auto; }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>CellBox Studio</span>
+      <span class="badge" id="driver-badge">docker</span>
+    </div>
+    <div class="row">
+      <input id="api-key" type="password" placeholder="Optional Bearer API Key" style="width:200px;" />
+      <button class="secondary" onclick="refreshAll()">Refresh</button>
+    </div>
+  </header>
+
+  <section class="stats-bar">
+    <div class="stat-card"><div class="stat-label">Active Sandboxes</div><div class="stat-val" id="stat-active">0</div></div>
+    <div class="stat-card"><div class="stat-label">Warm Pool Hits</div><div class="stat-val" id="stat-hits">0</div></div>
+    <div class="stat-card"><div class="stat-label">Pool Idle</div><div class="stat-val" id="stat-idle">0</div></div>
+    <div class="stat-card"><div class="stat-label">Proxy Allowed / Denied</div><div class="stat-val" id="stat-proxy">0 / 0</div></div>
+  </section>
+
+  <main>
+    <aside class="card">
+      <h2>Sandboxes</h2>
+      <div>
+        <label for="spec-select">Spec Preset</label>
+        <select id="spec-select"></select>
+      </div>
+      <button onclick="createSandbox()">+ New Sandbox</button>
+      <div class="list" id="sandbox-list"></div>
+
+      <h2 style="margin-top:8px;">Snapshots</h2>
+      <div class="row">
+        <input id="snap-label" placeholder="Snapshot label" />
+        <button class="secondary" onclick="createSnapshot()">Save</button>
+      </div>
+      <div class="list" id="snapshot-list"></div>
+    </aside>
+
+    <section style="display:flex; flex-direction:column; gap:16px;">
+      <div class="card">
+        <div class="tabs">
+          <button class="tab active" onclick="setTab('shell', this)">Shell (SSE Stream)</button>
+          <button class="tab" onclick="setTab('code', this)">Code Interpreter</button>
+          <button class="tab" onclick="setTab('files', this)">Workspace Files</button>
+          <button class="tab" onclick="setTab('audit', this)">Audit Log</button>
+        </div>
+
+        <div id="tab-shell">
+          <div class="row">
+            <input id="shell-cmd" class="mono" placeholder="git status && python3 --version" value="id && pwd && ls -la" />
+            <button onclick="runShellStream()">Run Stream</button>
+          </div>
+          <pre class="terminal" id="shell-out" style="margin-top:10px;"></pre>
+        </div>
+
+        <div id="tab-code" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <select id="code-lang" style="width:160px;">
+              <option value="python">Python</option>
+              <option value="javascript">JavaScript (Node)</option>
+              <option value="bash">Bash</option>
+            </select>
+            <button onclick="runCode()">Run Code</button>
+          </div>
+          <textarea id="code-src" class="code">print("Hello from CellBox!", sum(range(10)))</textarea>
+          <pre class="terminal" id="code-out" style="margin-top:10px;"></pre>
+        </div>
+
+        <div id="tab-files" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <input id="file-path" class="mono" value="/workspace" />
+            <button class="secondary" onclick="listFiles()">List</button>
+          </div>
+          <div class="list" id="file-list"></div>
+        </div>
+
+        <div id="tab-audit" style="display:none;">
+          <div class="list" id="audit-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let activeId = "";
+    function headers() {
+      const h = { "Content-Type": "application/json" };
+      const k = document.getElementById("api-key").value.trim();
+      if (k) h["Authorization"] = "Bearer " + k;
+      return h;
+    }
+    async function api(path, opts = {}) {
+      const res = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      return data;
+    }
+    function setTab(name, btn) {
+      ["shell","code","files","audit"].forEach(t => {
+        document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
+      });
+      document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      if (name === "files") listFiles();
+      if (name === "audit") loadAudit();
+    }
+    async function loadSpecs() {
+      const data = await api("/v1/specs");
+      const sel = document.getElementById("spec-select");
+      sel.innerHTML = (data.specs || []).map(s => `<option value="${s.name}">${s.name} — ${s.description}</option>`).join("");
+    }
+    async function refreshAll() {
+      try {
+        const [stats, sbs] = await Promise.all([api("/v1/stats"), api("/v1/sandboxes")]);
+        document.getElementById("driver-badge").textContent = stats.driver || "docker";
+        document.getElementById("stat-active").textContent = stats.active_sandboxes ?? 0;
+        document.getElementById("stat-hits").textContent = stats.pool ? stats.pool.warm_hits : 0;
+        const idleMap = (stats.pool && stats.pool.idle) || {};
+        const idleSum = Object.values(idleMap).reduce((a, b) => a + b, 0);
+        document.getElementById("stat-idle").textContent = idleSum;
+        document.getElementById("stat-proxy").textContent = stats.proxy ? `${stats.proxy.allowed} / ${stats.proxy.denied}` : "off";
+
+        const list = sbs.sandboxes || [];
+        if (!activeId && list.length > 0) activeId = list[0].id;
+        document.getElementById("sandbox-list").innerHTML = list.map(s => `
+          <div class="sb-item ${s.id === activeId ? "active" : ""}" onclick="selectSandbox('${s.id}')">
+            <div>
+              <div class="mono">${s.id}</div>
+              <div class="muted">${s.profile} · ${s.status}</div>
+            </div>
+            <button class="danger" onclick="event.stopPropagation(); destroySandbox('${s.id}')">×</button>
+          </div>
+        `).join("") || `<div class="muted">No active sandboxes</div>`;
+        if (activeId) loadSnapshots();
+      } catch (e) { console.error(e); }
+    }
+    function selectSandbox(id) { activeId = id; refreshAll(); }
+    async function createSandbox() {
+      const spec = document.getElementById("spec-select").value;
+      const sb = await api("/v1/sandboxes", { method: "POST", body: JSON.stringify({ spec }) });
+      activeId = sb.id;
+      await refreshAll();
+    }
+    async function destroySandbox(id) {
+      await api(`/v1/sandboxes/${id}`, { method: "DELETE" });
+      if (activeId === id) activeId = "";
+      await refreshAll();
+    }
+    async function runShellStream() {
+      if (!activeId) return alert("Create or select a sandbox first.");
+      const out = document.getElementById("shell-out");
+      out.textContent = "";
+      const shell = document.getElementById("shell-cmd").value;
+      const res = await fetch(`/v1/sandboxes/${activeId}/exec/stream`, {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ shell })
+      });
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop();
+        for (const chunk of parts) {
+          const line = chunk.split("\n").find(l => l.startsWith("data: "));
+          if (!line) continue;
+          const ev = JSON.parse(line.slice(6));
+          if (ev.data) out.textContent += ev.data;
+          if (ev.exit_code !== undefined) out.textContent += `\n[exit ${ev.exit_code}]\n`;
+        }
+      }
+    }
+    async function runCode() {
+      const out = document.getElementById("code-out");
+      out.textContent = "Running...";
+      const res = await api("/v1/code/run", {
+        method: "POST",
+        body: JSON.stringify({
+          language: document.getElementById("code-lang").value,
+          code: document.getElementById("code-src").value,
+          sandbox_id: activeId || ""
+        })
+      });
+      out.textContent = (res.stdout || "") + (res.stderr ? "\n[stderr]\n" + res.stderr : "") + `\n[exit ${res.exit_code}]`;
+    }
+    async function listFiles() {
+      if (!activeId) return;
+      const p = document.getElementById("file-path").value || "/workspace";
+      const data = await api(`/v1/sandboxes/${activeId}/files?list=true&path=${encodeURIComponent(p)}`);
+      document.getElementById("file-list").innerHTML = (data.entries || []).map(f =>
+        `<div class="sb-item"><span class="mono">${f.is_dir ? "[dir] " : ""}${f.path}</span><span class="muted">${f.size} B</span></div>`
+      ).join("") || `<div class="muted">Empty directory</div>`;
+    }
+    async function createSnapshot() {
+      if (!activeId) return;
+      await api(`/v1/sandboxes/${activeId}/snapshots`, {
+        method: "POST",
+        body: JSON.stringify({ label: document.getElementById("snap-label").value })
+      });
+      loadSnapshots();
+    }
+    async function loadSnapshots() {
+      if (!activeId) return;
+      const data = await api(`/v1/sandboxes/${activeId}/snapshots`);
+      document.getElementById("snapshot-list").innerHTML = (data.snapshots || []).map(s => `
+        <div class="sb-item">
+          <div><div class="mono">${s.id}</div><div class="muted">${s.label || "unlabeled"} · ${s.size_bytes} B</div></div>
+          <button class="secondary" onclick="restoreSnapshot('${s.id}')">Restore</button>
+        </div>
+      `).join("") || `<div class="muted">No snapshots</div>`;
+    }
+    async function restoreSnapshot(snapId) {
+      await api(`/v1/sandboxes/${activeId}/snapshots/${snapId}/restore`, { method: "POST" });
+      alert("Snapshot restored!");
+    }
+    async function loadAudit() {
+      const data = await api("/v1/audit");
+      document.getElementById("audit-list").innerHTML = (data.events || []).map(ev =>
+        `<div class="sb-item"><div><span class="mono">${ev.action}</span> <span class="muted">${ev.sandbox_id || ""}</span><div class="muted">${ev.detail || ""}</div></div><span class="badge">${ev.status}</span></div>`
+      ).join("") || `<div class="muted">No audit events</div>`;
+    }
+    loadSpecs().then(refreshAll);
+  </script>
+</body>
+</html>

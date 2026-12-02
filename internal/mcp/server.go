@@ -288,6 +288,26 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return map[string]string{"status": "restored", "snapshot_id": args.SnapshotID}, false
 
+	case "sandbox_batch_write":
+		var args struct {
+			SandboxID string            `json:"sandbox_id"`
+			Files     map[string]string `json:"files"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		rawFiles := make(map[string][]byte, len(args.Files))
+		for k, v := range args.Files {
+			rawFiles[k] = []byte(v)
+		}
+		if err := s.mgr.WriteFiles(ctx, args.SandboxID, rawFiles); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return map[string]any{"status": "ok", "count": len(rawFiles)}, false
+
+	case "sandbox_list_specs":
+		return map[string]any{"specs": sandbox.ListSpecs()}, false
+
 	case "sandbox_destroy":
 		var args struct {
 			SandboxID string `json:"sandbox_id"`
@@ -319,6 +339,7 @@ func toolDefinitions() []toolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"spec":                map[string]any{"type": "string", "description": "Named spec preset: coding, python-dev, node-dev, or strict-interpreter"},
 					"profile":             map[string]any{"type": "string", "description": "coding, python, or node"},
 					"workspace_host_path": map[string]any{"type": "string", "description": "Optional host directory to mount at /workspace"},
 					"network_mode":        map[string]any{"type": "string", "description": "none (default) or bridge"},
@@ -412,6 +433,26 @@ func toolDefinitions() []toolDef {
 					"sandbox_id":  map[string]any{"type": "string"},
 					"snapshot_id": map[string]any{"type": "string"},
 				},
+			},
+		},
+		{
+			Name:        "sandbox_batch_write",
+			Description: "Write multiple files into /workspace in a single operation.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "files"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"files":      map[string]any{"type": "object", "description": "Map of workspace-relative path to file content"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_list_specs",
+			Description: "List built-in CellBox spec presets (resource limits and network profiles).",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
 			},
 		},
 		{

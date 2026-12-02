@@ -90,6 +90,61 @@ func TestAPIServerEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 code/run, got %d: %s", rec.Code, rec.Body.String())
 	}
 
+	// Specs, Stats, Audit, Web UI
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/specs", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 specs, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/stats", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 stats, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/audit", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 audit, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 web ui, got %d", rec.Code)
+	}
+
+	// Batch write files
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sandboxes/"+sb.ID+"/files/batch", bytes.NewBufferString(`{"files":{"a.py":"print(1)","b.py":"print(2)"}}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 batch write, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// SSE stream exec
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sandboxes/"+sb.ID+"/exec/stream", bytes.NewBufferString(`{"shell":"echo hi"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 exec/stream, got %d", rec.Code)
+	}
+
+	// Bearer auth check
+	srv.SetAPIKey("secret-key")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/stats", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", rec.Code)
+	}
+	authReq := httptest.NewRequest(http.MethodGet, "/v1/stats", nil)
+	authReq.Header.Set("Authorization", "Bearer secret-key")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, authReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with bearer token, got %d", rec.Code)
+	}
+	srv.SetAPIKey("")
+
 	// Destroy
 	rec = httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/v1/sandboxes/"+sb.ID, nil))

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cellbox/internal/api"
+	"cellbox/internal/audit"
 	"cellbox/internal/driver/docker"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/mcp"
@@ -21,7 +22,7 @@ import (
 	"cellbox/internal/snapshot"
 )
 
-const version = "0.1.0-dev"
+const version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -37,6 +38,10 @@ func main() {
 		fmt.Printf("cellbox %s\n", version)
 	case "ping":
 		cmdPing(ctx)
+	case "doctor":
+		cmdDoctor(ctx)
+	case "specs":
+		cmdSpecs()
 	case "run":
 		cmdRun(ctx, os.Args[2:])
 	case "code":
@@ -52,19 +57,21 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintf(os.Stderr, `CellBox - AI Agent Sandbox
+	fmt.Fprintf(os.Stderr, `CellBox - AI Agent Sandbox (%s)
 
 Usage:
   cellbox <command> [flags]
 
 Commands:
   ping       Check connectivity to the Docker daemon
+  doctor     Verify Docker, base image, and local environment readiness
+  specs      List built-in sandbox spec presets
   run        Create an ephemeral sandbox, run a command, and destroy it
   code       Run a Python, JavaScript, or Bash snippet in a sandbox
-  daemon     Start the CellBox HTTP API server, warm pool, and optional egress proxy
+  daemon     Start the CellBox Web UI, HTTP/SSE API, warm pool, and egress proxy
   mcp        Start the CellBox MCP server over stdio
   version    Print CellBox version
-`)
+`, version)
 }
 
 func cmdPing(ctx context.Context) {
@@ -82,14 +89,60 @@ func cmdPing(ctx context.Context) {
 	fmt.Println("docker daemon: ok")
 }
 
+func cmdDoctor(ctx context.Context) {
+	fmt.Printf("CellBox %s Doctor\n", version)
+	drv, err := docker.NewDriver("")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[FAIL] Docker client init: %v\n", err)
+		os.Exit(1)
+	}
+	defer drv.Close()
+
+	if err := drv.Ping(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "[FAIL] Docker daemon unreachable: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("[OK]   Docker daemon connected")
+
+	mgr := sandbox.NewManager(drv)
+	sb, err := mgr.Create(ctx, sandbox.SandboxConfig{Spec: "strict-interpreter"})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[FAIL] Create test sandbox (%s): %v\n", docker.DefaultImage, err)
+		fmt.Fprintln(os.Stderr, "       Hint: run 'docker build -t cellbox-base:latest -f docker/base.Dockerfile .'")
+		os.Exit(1)
+	}
+	defer func() { _ = mgr.Destroy(context.Background(), sb.ID) }()
+
+	res, err := mgr.Exec(ctx, sb.ID, sandbox.ExecRequest{
+		Shell: "git --version && python3 --version && node --version",
+	})
+	if err != nil || res.ExitCode != 0 {
+		fmt.Fprintf(os.Stderr, "[FAIL] Toolchain check inside sandbox: err=%v exit=%d stderr=%s\n", err, res.ExitCode, res.Stderr)
+		os.Exit(1)
+	}
+	fmt.Println("[OK]   Base image & toolchains:")
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		fmt.Printf("       %s\n", line)
+	}
+}
+
+func cmdSpecs() {
+	fmt.Printf("%-20s %-8s %-6s %-10s %s\n", "SPEC", "MEM(MB)", "CPUS", "NETWORK", "DESCRIPTION")
+	for _, sp := range sandbox.ListSpecs() {
+		fmt.Printf("%-20s %-8d %-6.1f %-10s %s\n",
+			sp.Name, sp.Limits.MemoryMB, sp.Limits.CPUs, sp.NetworkMode, sp.Description)
+	}
+}
+
 func cmdRun(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	spec := fs.String("spec", "", "Named spec preset (coding|python-dev|node-dev|strict-interpreter)")
 	image := fs.String("image", "", "Container image (default: cellbox-base:latest)")
-	profile := fs.String("profile", sandbox.ProfileCoding, "Sandbox profile (coding|python|node)")
+	profile := fs.String("profile", "", "Sandbox profile (coding|python|node)")
 	workspace := fs.String("workspace", "", "Optional host directory to mount at /workspace")
-	network := fs.String("network", sandbox.NetworkNone, "Network mode (none|bridge)")
-	memMB := fs.Int64("memory", 512, "Memory limit in MB")
-	cpus := fs.Float64("cpus", 1.0, "CPU limit")
+	network := fs.String("network", "", "Network mode (none|bridge)")
+	memMB := fs.Int64("memory", 0, "Memory limit in MB")
+	cpus := fs.Float64("cpus", 0, "CPU limit")
 	timeout := fs.Duration("timeout", 30*time.Second, "Command execution timeout")
 	_ = fs.Parse(args)
 
@@ -108,14 +161,14 @@ func cmdRun(ctx context.Context, args []string) {
 
 	mgr := sandbox.NewManager(drv)
 	sb, err := mgr.Create(ctx, sandbox.SandboxConfig{
+		Spec:              *spec,
 		Profile:           *profile,
 		Image:             *image,
 		WorkspaceHostPath: *workspace,
 		NetworkMode:       *network,
 		Limits: sandbox.ResourceLimits{
-			MemoryMB:  *memMB,
-			CPUs:      *cpus,
-			PIDsLimit: 128,
+			MemoryMB: *memMB,
+			CPUs:     *cpus,
 		},
 	})
 	if err != nil {
@@ -179,9 +232,11 @@ func cmdCode(ctx context.Context, args []string) {
 
 func cmdDaemon(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
-	addr := fs.String("addr", "127.0.0.1:8080", "HTTP API listen address")
+	addr := fs.String("addr", "127.0.0.1:8080", "HTTP API & Web UI listen address")
 	image := fs.String("image", "", "Container image (default: cellbox-base:latest)")
 	poolSize := fs.Int("pool", 2, "Warm container pool size (0 to disable)")
+	maxSandboxes := fs.Int("max-sandboxes", 32, "Maximum concurrent sandboxes (0 = unlimited)")
+	apiKey := fs.String("api-key", "", "Optional Bearer API key for /v1/* endpoints")
 	snapDir := fs.String("snapshot-dir", "", "Directory for workspace snapshots (empty = in-memory)")
 	allowDomains := fs.String("allow-domains", "", "Comma-separated egress allowlist domains (enables proxy)")
 	_ = fs.Parse(args)
@@ -194,15 +249,30 @@ func cmdDaemon(ctx context.Context, args []string) {
 	defer drv.Close()
 
 	mgr := sandbox.NewManager(drv)
+	mgr.SetMaxSandboxes(*maxSandboxes)
 	mgr.StartReaper(ctx, 30*time.Second)
 	defer func() { _ = mgr.DestroyAll(context.Background()) }()
 
+	auditLog := audit.NewLogger(500)
+	var egressProxy *proxy.AllowlistProxy
 	var baseCfg sandbox.SandboxConfig
+
 	if *allowDomains != "" {
 		domains := strings.Split(*allowDomains, ",")
-		egressProxy := proxy.New(proxy.Config{
+		egressProxy = proxy.New(proxy.Config{
 			ListenAddr:     "0.0.0.0:0",
 			AllowedDomains: domains,
+			OnDecision: func(host string, allowed bool, reason string) {
+				status := "allowed"
+				if !allowed {
+					status = "denied"
+				}
+				auditLog.Record(audit.Event{
+					Action: "proxy.egress",
+					Detail: host + " (" + reason + ")",
+					Status: status,
+				})
+			},
 		})
 		if err := egressProxy.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "start egress proxy failed: %v\n", err)
@@ -231,6 +301,13 @@ func cmdDaemon(ctx context.Context, args []string) {
 	runner := interpreter.NewRunner(mgr, p)
 	snaps := snapshot.NewManager(mgr, *snapDir)
 	srv := api.NewServer(mgr, p, runner, snaps)
+	srv.SetAuditLogger(auditLog)
+	if egressProxy != nil {
+		srv.SetProxy(egressProxy)
+	}
+	if *apiKey != "" {
+		srv.SetAPIKey(*apiKey)
+	}
 
 	httpSrv := &http.Server{
 		Addr:              *addr,
@@ -245,7 +322,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	fmt.Fprintf(os.Stderr, "cellbox daemon listening on http://%s\n", *addr)
+	fmt.Fprintf(os.Stderr, "cellbox studio & api listening on http://%s\n", *addr)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "http server error: %v\n", err)
 		os.Exit(1)

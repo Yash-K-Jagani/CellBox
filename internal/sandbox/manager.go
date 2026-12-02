@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,28 +14,39 @@ import (
 )
 
 var (
-	ErrSandboxNotFound = errors.New("sandbox not found")
-	ErrInvalidRequest  = errors.New("invalid request")
+	ErrSandboxNotFound    = errors.New("sandbox not found")
+	ErrInvalidRequest     = errors.New("invalid request")
+	ErrMaxSandboxesReached = errors.New("maximum concurrent sandboxes limit reached")
 )
 
 const (
-	DefaultTTL         = 30 * time.Minute
-	DefaultExecTimeout = 30 * time.Second
+	DefaultTTL          = 30 * time.Minute
+	DefaultExecTimeout  = 30 * time.Second
+	DefaultMaxSandboxes = 32
 )
 
 // Manager orchestrates sandbox lifecycles, validation, and TTL cleanup.
 type Manager struct {
-	driver    Driver
-	mu        sync.RWMutex
-	sandboxes map[string]*Sandbox
+	driver       Driver
+	mu           sync.RWMutex
+	sandboxes    map[string]*Sandbox
+	maxSandboxes int
 }
 
 // NewManager creates a Manager backed by the given Driver.
 func NewManager(driver Driver) *Manager {
 	return &Manager{
-		driver:    driver,
-		sandboxes: make(map[string]*Sandbox),
+		driver:       driver,
+		sandboxes:    make(map[string]*Sandbox),
+		maxSandboxes: DefaultMaxSandboxes,
 	}
+}
+
+// SetMaxSandboxes sets the maximum number of concurrent sandboxes (0 = unlimited).
+func (m *Manager) SetMaxSandboxes(n int) {
+	m.mu.Lock()
+	m.maxSandboxes = n
+	m.mu.Unlock()
 }
 
 // Driver returns the underlying Driver.
@@ -41,8 +54,13 @@ func (m *Manager) Driver() Driver {
 	return m.driver
 }
 
-// NormalizeConfig applies safe defaults to a SandboxConfig.
+// NormalizeConfig applies spec presets and safe defaults to a SandboxConfig.
 func NormalizeConfig(cfg SandboxConfig) SandboxConfig {
+	if cfg.Spec != "" {
+		if applied, ok := ApplySpec(cfg, cfg.Spec); ok {
+			cfg = applied
+		}
+	}
 	if cfg.ID == "" {
 		cfg.ID = newSandboxID()
 	}
@@ -74,6 +92,13 @@ func NormalizeConfig(cfg SandboxConfig) SandboxConfig {
 // Create provisions a new sandbox and registers it.
 func (m *Manager) Create(ctx context.Context, cfg SandboxConfig) (*Sandbox, error) {
 	cfg = NormalizeConfig(cfg)
+
+	m.mu.RLock()
+	atLimit := m.maxSandboxes > 0 && len(m.sandboxes) >= m.maxSandboxes
+	m.mu.RUnlock()
+	if atLimit {
+		return nil, fmt.Errorf("%w (%d)", ErrMaxSandboxesReached, m.maxSandboxes)
+	}
 
 	sb, err := m.driver.Create(ctx, cfg)
 	if err != nil {
@@ -151,7 +176,11 @@ func (m *Manager) ReadFile(ctx context.Context, id, path string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	return m.driver.ReadFile(ctx, sb, path)
+	cleanPath, err := CleanContainerPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return m.driver.ReadFile(ctx, sb, cleanPath)
 }
 
 // WriteFile writes a file into the sandbox.
@@ -160,10 +189,56 @@ func (m *Manager) WriteFile(ctx context.Context, id, path string, data []byte, m
 	if err != nil {
 		return err
 	}
+	cleanPath, err := CleanContainerPath(path)
+	if err != nil {
+		return err
+	}
 	if mode == 0 {
 		mode = 0o644
 	}
-	return m.driver.WriteFile(ctx, sb, path, data, mode)
+	return m.driver.WriteFile(ctx, sb, cleanPath, data, mode)
+}
+
+// WriteFiles writes multiple files into /workspace in a single tar import.
+func (m *Manager) WriteFiles(ctx context.Context, id string, files map[string][]byte) error {
+	sb, err := m.Get(id)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return nil
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	now := time.Now()
+	for rawPath, data := range files {
+		cleanPath, err := CleanWorkspacePath(rawPath)
+		if err != nil {
+			return err
+		}
+		rel := cleanPath
+		if cleanPath == DefaultWorkspaceDir {
+			return fmt.Errorf("%w: cannot overwrite /workspace directory as a file", ErrInvalidRequest)
+		}
+		rel = cleanPath[len(DefaultWorkspaceDir)+1:]
+		hdr := &tar.Header{
+			Name:    rel,
+			Mode:    0o644,
+			Size:    int64(len(data)),
+			ModTime: now,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return fmt.Errorf("write tar header for %s: %w", rel, err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			return fmt.Errorf("write tar body for %s: %w", rel, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return fmt.Errorf("close batch tar writer: %w", err)
+	}
+	return m.driver.ImportTar(ctx, sb, DefaultWorkspaceDir, &buf)
 }
 
 // ListDir lists directory entries inside the sandbox.
@@ -175,7 +250,11 @@ func (m *Manager) ListDir(ctx context.Context, id, path string) ([]FileEntry, er
 	if path == "" {
 		path = DefaultWorkspaceDir
 	}
-	return m.driver.ListDir(ctx, sb, path)
+	cleanPath, err := CleanContainerPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return m.driver.ListDir(ctx, sb, cleanPath)
 }
 
 // ExportTar exports a directory or file from the sandbox as a tar stream.
