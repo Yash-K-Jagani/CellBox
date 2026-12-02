@@ -1,0 +1,183 @@
+package snapshot
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"cellbox/internal/sandbox"
+)
+
+var ErrSnapshotNotFound = errors.New("snapshot not found")
+
+// Snapshot represents a compressed checkpoint of a sandbox's /workspace.
+type Snapshot struct {
+	ID        string    `json:"id"`
+	SandboxID string    `json:"sandbox_id"`
+	Label     string    `json:"label,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	SizeBytes int64     `json:"size_bytes"`
+}
+
+type storedSnapshot struct {
+	meta Snapshot
+	data []byte // used when storeDir == ""
+	path string // used when storeDir != ""
+}
+
+// Manager creates and restores /workspace checkpoints.
+type Manager struct {
+	sbMgr    *sandbox.Manager
+	storeDir string
+	mu       sync.RWMutex
+	snaps    map[string]*storedSnapshot
+}
+
+// NewManager creates a snapshot Manager. If storeDir is empty, snapshots are kept in memory.
+func NewManager(sbMgr *sandbox.Manager, storeDir string) *Manager {
+	return &Manager{
+		sbMgr:    sbMgr,
+		storeDir: storeDir,
+		snaps:    make(map[string]*storedSnapshot),
+	}
+}
+
+// Create captures /workspace from the sandbox as a gzip-compressed tar snapshot.
+func (m *Manager) Create(ctx context.Context, sandboxID, label string) (*Snapshot, error) {
+	rc, err := m.sbMgr.ExportTar(ctx, sandboxID, sandbox.DefaultWorkspaceDir)
+	if err != nil {
+		return nil, fmt.Errorf("export workspace: %w", err)
+	}
+	defer rc.Close()
+
+	var compressed bytes.Buffer
+	gw := gzip.NewWriter(&compressed)
+	if _, err := io.Copy(gw, rc); err != nil {
+		_ = gw.Close()
+		return nil, fmt.Errorf("compress snapshot: %w", err)
+	}
+	if err := gw.Close(); err != nil {
+		return nil, fmt.Errorf("finalize snapshot compression: %w", err)
+	}
+
+	id := newSnapshotID()
+	meta := Snapshot{
+		ID:        id,
+		SandboxID: sandboxID,
+		Label:     label,
+		CreatedAt: time.Now(),
+		SizeBytes: int64(compressed.Len()),
+	}
+
+	entry := &storedSnapshot{meta: meta}
+	if m.storeDir != "" {
+		if err := os.MkdirAll(m.storeDir, 0o755); err != nil {
+			return nil, fmt.Errorf("create snapshot dir: %w", err)
+		}
+		p := filepath.Join(m.storeDir, id+".tar.gz")
+		if err := os.WriteFile(p, compressed.Bytes(), 0o600); err != nil {
+			return nil, fmt.Errorf("write snapshot file: %w", err)
+		}
+		entry.path = p
+	} else {
+		entry.data = compressed.Bytes()
+	}
+
+	m.mu.Lock()
+	m.snaps[id] = entry
+	m.mu.Unlock()
+
+	return &meta, nil
+}
+
+// Restore rolls back /workspace in the target sandbox to the given snapshot.
+func (m *Manager) Restore(ctx context.Context, sandboxID, snapshotID string) error {
+	m.mu.RLock()
+	entry, ok := m.snaps[snapshotID]
+	m.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrSnapshotNotFound, snapshotID)
+	}
+
+	var raw []byte
+	if entry.path != "" {
+		b, err := os.ReadFile(entry.path)
+		if err != nil {
+			return fmt.Errorf("read snapshot file: %w", err)
+		}
+		raw = b
+	} else {
+		raw = entry.data
+	}
+
+	gr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("open snapshot gzip: %w", err)
+	}
+	defer gr.Close()
+
+	// Clear existing /workspace contents before extracting the snapshot.
+	res, err := m.sbMgr.Exec(ctx, sandboxID, sandbox.ExecRequest{
+		Cmd:     []string{"/bin/sh", "-c", `rm -rf /workspace/* /workspace/.[!.]* /workspace/..?* 2>/dev/null || true`},
+		WorkDir: "/",
+	})
+	if err != nil {
+		return fmt.Errorf("clear workspace before restore: %w", err)
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("clear workspace exited %d: %s", res.ExitCode, res.Stderr)
+	}
+
+	// CopyFromContainer("/workspace") archives entries under "workspace/", so extract at "/".
+	if err := m.sbMgr.ImportTar(ctx, sandboxID, "/", gr); err != nil {
+		return fmt.Errorf("import snapshot tar: %w", err)
+	}
+	return nil
+}
+
+// List returns all snapshots, optionally filtered by sandboxID (empty returns all).
+func (m *Manager) List(sandboxID string) []Snapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Snapshot, 0, len(m.snaps))
+	for _, s := range m.snaps {
+		if sandboxID == "" || s.meta.SandboxID == sandboxID {
+			out = append(out, s.meta)
+		}
+	}
+	return out
+}
+
+// Delete removes a snapshot.
+func (m *Manager) Delete(snapshotID string) error {
+	m.mu.Lock()
+	entry, ok := m.snaps[snapshotID]
+	if ok {
+		delete(m.snaps, snapshotID)
+	}
+	m.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrSnapshotNotFound, snapshotID)
+	}
+	if entry.path != "" {
+		_ = os.Remove(entry.path)
+	}
+	return nil
+}
+
+func newSnapshotID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("snap-%d", time.Now().UnixNano())
+	}
+	return "snap-" + hex.EncodeToString(b[:])
+}

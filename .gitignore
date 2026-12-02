@@ -1,0 +1,5 @@
+.gocache/
+/cellbox
+/cellbox.exe
+*.exe
+.DS_Store

@@ -1,0 +1,429 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"time"
+
+	"cellbox/internal/interpreter"
+	"cellbox/internal/pool"
+	"cellbox/internal/sandbox"
+	"cellbox/internal/snapshot"
+)
+
+// Server implements a Model Context Protocol (MCP) server over newline-delimited JSON-RPC 2.0 stdio.
+type Server struct {
+	mgr    *sandbox.Manager
+	pool   *pool.Pool
+	runner *interpreter.Runner
+	snaps  *snapshot.Manager
+}
+
+// NewServer creates an MCP Server backed by CellBox subsystems.
+func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, snaps *snapshot.Manager) *Server {
+	return &Server{
+		mgr:    mgr,
+		pool:   p,
+		runner: runner,
+		snaps:  snaps,
+	}
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type toolDef struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+type callToolParams struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// Serve reads JSON-RPC requests from in and writes responses to out until EOF or context cancellation.
+func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	enc := json.NewEncoder(out)
+
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+
+		var req rpcRequest
+		if err := json.Unmarshal(line, &req); err != nil {
+			_ = enc.Encode(rpcResponse{
+				JSONRPC: "2.0",
+				Error:   &rpcError{Code: -32700, Message: "parse error: " + err.Error()},
+			})
+			continue
+		}
+
+		// Notifications have no ID and expect no response.
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			continue
+		}
+
+		resp := s.handleRequest(ctx, req)
+		if err := enc.Encode(resp); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse {
+	switch req.Method {
+	case "initialize":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities": map[string]any{
+					"tools": map[string]any{},
+				},
+				"serverInfo": map[string]any{
+					"name":    "cellbox",
+					"version": "0.1.0",
+				},
+			},
+		}
+	case "ping":
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+	case "tools/list":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"tools": toolDefinitions()},
+		}
+	case "tools/call":
+		var params callToolParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "invalid params: " + err.Error()},
+			}
+		}
+		result, isErr := s.callTool(ctx, params.Name, params.Arguments)
+		textBytes, _ := json.MarshalIndent(result, "", "  ")
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"content": []map[string]any{
+					{"type": "text", "text": string(textBytes)},
+				},
+				"isError": isErr,
+			},
+		}
+	default:
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &rpcError{Code: -32601, Message: "method not found: " + req.Method},
+		}
+	}
+}
+
+func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (any, bool) {
+	switch name {
+	case "sandbox_create":
+		var cfg sandbox.SandboxConfig
+		if len(rawArgs) > 0 {
+			if err := json.Unmarshal(rawArgs, &cfg); err != nil {
+				return map[string]string{"error": err.Error()}, true
+			}
+		}
+		var sb *sandbox.Sandbox
+		var err error
+		if s.pool != nil {
+			sb, err = s.pool.Acquire(ctx, cfg)
+		} else {
+			sb, err = s.mgr.Create(ctx, cfg)
+		}
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return sb, false
+
+	case "sandbox_exec":
+		var args struct {
+			SandboxID  string  `json:"sandbox_id"`
+			Shell      string  `json:"shell"`
+			WorkDir    string  `json:"work_dir"`
+			TimeoutSec float64 `json:"timeout_sec"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		req := sandbox.ExecRequest{Shell: args.Shell, WorkDir: args.WorkDir}
+		if args.TimeoutSec > 0 {
+			req.Timeout = time.Duration(args.TimeoutSec * float64(time.Second))
+		}
+		res, err := s.mgr.Exec(ctx, args.SandboxID, req)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
+	case "sandbox_run_code":
+		var args struct {
+			Language   string  `json:"language"`
+			Code       string  `json:"code"`
+			SandboxID  string  `json:"sandbox_id"`
+			TimeoutSec float64 `json:"timeout_sec"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		req := interpreter.CodeRequest{
+			Language:  args.Language,
+			Code:      args.Code,
+			SandboxID: args.SandboxID,
+		}
+		if args.TimeoutSec > 0 {
+			req.Timeout = time.Duration(args.TimeoutSec * float64(time.Second))
+		}
+		res, err := s.runner.Run(ctx, req)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
+	case "sandbox_read_file":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Path      string `json:"path"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		data, err := s.mgr.ReadFile(ctx, args.SandboxID, args.Path)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return map[string]string{"path": args.Path, "content": string(data)}, false
+
+	case "sandbox_write_file":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Path      string `json:"path"`
+			Content   string `json:"content"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		if err := s.mgr.WriteFile(ctx, args.SandboxID, args.Path, []byte(args.Content), 0o644); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return map[string]string{"status": "ok", "path": args.Path}, false
+
+	case "sandbox_list_dir":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Path      string `json:"path"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		entries, err := s.mgr.ListDir(ctx, args.SandboxID, args.Path)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return map[string]any{"entries": entries}, false
+
+	case "sandbox_snapshot":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Label     string `json:"label"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		snap, err := s.snaps.Create(ctx, args.SandboxID, args.Label)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return snap, false
+
+	case "sandbox_restore":
+		var args struct {
+			SandboxID  string `json:"sandbox_id"`
+			SnapshotID string `json:"snapshot_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		if err := s.snaps.Restore(ctx, args.SandboxID, args.SnapshotID); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return map[string]string{"status": "restored", "snapshot_id": args.SnapshotID}, false
+
+	case "sandbox_destroy":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		var err error
+		if s.pool != nil {
+			err = s.pool.Release(ctx, args.SandboxID)
+		} else {
+			err = s.mgr.Destroy(ctx, args.SandboxID)
+		}
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return map[string]string{"status": "destroyed", "sandbox_id": args.SandboxID}, false
+
+	default:
+		return map[string]string{"error": fmt.Sprintf("unknown tool: %s", name)}, true
+	}
+}
+
+func toolDefinitions() []toolDef {
+	return []toolDef{
+		{
+			Name:        "sandbox_create",
+			Description: "Create an isolated AI agent sandbox container.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"profile":             map[string]any{"type": "string", "description": "coding, python, or node"},
+					"workspace_host_path": map[string]any{"type": "string", "description": "Optional host directory to mount at /workspace"},
+					"network_mode":        map[string]any{"type": "string", "description": "none (default) or bridge"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_exec",
+			Description: "Execute a shell command inside an existing sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "shell"},
+				"properties": map[string]any{
+					"sandbox_id":  map[string]any{"type": "string"},
+					"shell":       map[string]any{"type": "string"},
+					"work_dir":    map[string]any{"type": "string"},
+					"timeout_sec": map[string]any{"type": "number"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_run_code",
+			Description: "Run Python, JavaScript/Node, or Bash code in an ephemeral or existing sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"language", "code"},
+				"properties": map[string]any{
+					"language":    map[string]any{"type": "string", "description": "python, javascript, bash, or sh"},
+					"code":        map[string]any{"type": "string"},
+					"sandbox_id":  map[string]any{"type": "string", "description": "Optional existing sandbox ID"},
+					"timeout_sec": map[string]any{"type": "number"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_read_file",
+			Description: "Read a file from inside a sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "path"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"path":       map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_write_file",
+			Description: "Write a file into a sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "path", "content"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"path":       map[string]any{"type": "string"},
+					"content":    map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_list_dir",
+			Description: "List files and directories inside a sandbox path.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"path":       map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_snapshot",
+			Description: "Save a compressed checkpoint of /workspace in a sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"label":      map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_restore",
+			Description: "Restore /workspace in a sandbox from a previously saved snapshot.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "snapshot_id"},
+				"properties": map[string]any{
+					"sandbox_id":  map[string]any{"type": "string"},
+					"snapshot_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_destroy",
+			Description: "Destroy a sandbox and free its resources.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+	}
+}
