@@ -126,15 +126,27 @@ func (m *Manager) Restore(ctx context.Context, sandboxID, snapshotID string) err
 	defer gr.Close()
 
 	// Clear existing /workspace contents before extracting the snapshot.
-	res, err := m.sbMgr.Exec(ctx, sandboxID, sandbox.ExecRequest{
-		Cmd:     []string{"/bin/sh", "-c", `rm -rf /workspace/* /workspace/.[!.]* /workspace/..?* 2>/dev/null || true`},
-		WorkDir: "/",
-	})
-	if err != nil {
-		return fmt.Errorf("clear workspace before restore: %w", err)
-	}
-	if res.ExitCode != 0 {
-		return fmt.Errorf("clear workspace exited %d: %s", res.ExitCode, res.Stderr)
+	if clearer, ok := m.sbMgr.Driver().(interface {
+		ClearWorkspace(context.Context, *sandbox.Sandbox) error
+	}); ok {
+		sb, err := m.sbMgr.Get(sandboxID)
+		if err != nil {
+			return err
+		}
+		if err := clearer.ClearWorkspace(ctx, sb); err != nil {
+			return fmt.Errorf("clear workspace before restore: %w", err)
+		}
+	} else {
+		res, err := m.sbMgr.Exec(ctx, sandboxID, sandbox.ExecRequest{
+			Cmd:     []string{"/bin/sh", "-c", `rm -rf /workspace/* /workspace/.[!.]* /workspace/..?* 2>/dev/null || true`},
+			WorkDir: "/",
+		})
+		if err != nil {
+			return fmt.Errorf("clear workspace before restore: %w", err)
+		}
+		if res.ExitCode != 0 {
+			return fmt.Errorf("clear workspace exited %d: %s", res.ExitCode, res.Stderr)
+		}
 	}
 
 	// CopyFromContainer("/workspace") archives entries under "workspace/", so extract at "/".
@@ -142,6 +154,54 @@ func (m *Manager) Restore(ctx context.Context, sandboxID, snapshotID string) err
 		return fmt.Errorf("import snapshot tar: %w", err)
 	}
 	return nil
+}
+
+// Fork captures the source sandbox's /workspace and clones it into `count` new sandboxes.
+func (m *Manager) Fork(ctx context.Context, sourceID string, count int, cfg sandbox.SandboxConfig) ([]*sandbox.Sandbox, error) {
+	if count <= 0 {
+		count = 1
+	}
+	if count > 16 {
+		return nil, fmt.Errorf("%w: fork count %d exceeds max 16", sandbox.ErrInvalidRequest, count)
+	}
+
+	src, err := m.sbMgr.Get(sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Profile == "" {
+		cfg.Profile = src.Profile
+	}
+	if cfg.Image == "" {
+		cfg.Image = src.Image
+	}
+
+	snap, err := m.Create(ctx, sourceID, "fork-base")
+	if err != nil {
+		return nil, fmt.Errorf("snapshot source for fork: %w", err)
+	}
+
+	forks := make([]*sandbox.Sandbox, 0, count)
+	for i := 0; i < count; i++ {
+		forkCfg := cfg
+		forkCfg.ID = ""
+		sb, err := m.sbMgr.Create(ctx, forkCfg)
+		if err != nil {
+			for _, f := range forks {
+				_ = m.sbMgr.Destroy(context.Background(), f.ID)
+			}
+			return nil, fmt.Errorf("create fork %d: %w", i, err)
+		}
+		if err := m.Restore(ctx, sb.ID, snap.ID); err != nil {
+			_ = m.sbMgr.Destroy(context.Background(), sb.ID)
+			for _, f := range forks {
+				_ = m.sbMgr.Destroy(context.Background(), f.ID)
+			}
+			return nil, fmt.Errorf("restore fork %d: %w", i, err)
+		}
+		forks = append(forks, sb)
+	}
+	return forks, nil
 }
 
 // List returns all snapshots, optionally filtered by sandboxID (empty returns all).

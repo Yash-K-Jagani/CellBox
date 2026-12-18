@@ -86,4 +86,12 @@ func TestSnapshotCreateAndRestore(t *testing.T) {
 	if len(snapMgr.List(sb.ID)) != 0 {
 		t.Fatalf("expected 0 snapshots after delete")
 	}
+
+	forks, err := snapMgr.Fork(ctx, sb.ID, 2, sandbox.SandboxConfig{})
+	if err != nil {
+		t.Fatalf("Fork failed: %v", err)
+	}
+	if len(forks) != 2 {
+		t.Fatalf("expected 2 forks, got %d", len(forks))
+	}
 }

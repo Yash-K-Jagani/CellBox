@@ -87,6 +87,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes() {
 	s.mux.Handle("GET /", ui.Handler())
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.mux.HandleFunc("GET /v1/proxy/ca.crt", s.handleProxyCA)
 	s.mux.HandleFunc("GET /v1/specs", s.handleListSpecs)
 	s.mux.HandleFunc("GET /v1/stats", s.handleStats)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
@@ -102,6 +104,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/snapshots", s.handleCreateSnapshot)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/snapshots", s.handleListSnapshots)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/snapshots/{snapId}/restore", s.handleRestoreSnapshot)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/fork", s.handleForkSandbox)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/git/status", s.handleGitStatus)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/git/diff", s.handleGitDiff)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/apply", s.handleGitApply)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
@@ -120,6 +126,31 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status": "ok",
 		"driver": s.mgr.Driver().Name(),
 	})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	active := len(s.mgr.List())
+	_, _ = fmt.Fprintf(w, "# TYPE cellbox_active_sandboxes gauge\ncellbox_active_sandboxes %d\n", active)
+	if s.pool != nil {
+		ps := s.pool.Stats()
+		_, _ = fmt.Fprintf(w, "# TYPE cellbox_pool_warm_hits_total counter\ncellbox_pool_warm_hits_total %d\n", ps.WarmHits)
+		_, _ = fmt.Fprintf(w, "# TYPE cellbox_pool_cold_starts_total counter\ncellbox_pool_cold_starts_total %d\n", ps.ColdStarts)
+	}
+	if s.proxy != nil {
+		px := s.proxy.Stats()
+		_, _ = fmt.Fprintf(w, "# TYPE cellbox_proxy_allowed_total counter\ncellbox_proxy_allowed_total %d\n", px.Allowed)
+		_, _ = fmt.Fprintf(w, "# TYPE cellbox_proxy_denied_total counter\ncellbox_proxy_denied_total %d\n", px.Denied)
+	}
+}
+
+func (s *Server) handleProxyCA(w http.ResponseWriter, r *http.Request) {
+	if s.proxy == nil || len(s.proxy.CACertPEM()) == 0 {
+		http.Error(w, "proxy CA not enabled", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	_, _ = w.Write(s.proxy.CACertPEM())
 }
 
 func (s *Server) handleListSpecs(w http.ResponseWriter, r *http.Request) {
@@ -417,6 +448,68 @@ func (s *Server) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit.Record(audit.Event{Action: "snapshot.restore", SandboxID: id, Detail: snapID, Status: "ok"})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restored", "snapshot_id": snapID})
+}
+
+func (s *Server) handleForkSandbox(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Count int                   `json:"count"`
+		Config sandbox.SandboxConfig `json:"config"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	id := r.PathValue("id")
+	forks, err := s.snaps.Fork(r.Context(), id, body.Count, body.Config)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "sandbox.fork", SandboxID: id, Detail: fmt.Sprintf("forks=%d", len(forks)), Status: "ok"})
+	writeJSON(w, http.StatusCreated, map[string]any{"forks": forks})
+}
+
+func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
+	res, err := s.mgr.Exec(r.Context(), r.PathValue("id"), sandbox.ExecRequest{
+		Cmd: []string{"git", "status", "--short", "--branch"},
+	})
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
+	res, err := s.mgr.Exec(r.Context(), r.PathValue("id"), sandbox.ExecRequest{
+		Cmd: []string{"git", "diff"},
+	})
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGitApply(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Patch string `json:"patch"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.mgr.Exec(r.Context(), r.PathValue("id"), sandbox.ExecRequest{
+		Cmd:   []string{"git", "apply", "-"},
+		Stdin: body.Patch,
+	})
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleKernelExec(w http.ResponseWriter, r *http.Request) {

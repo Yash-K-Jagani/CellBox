@@ -14,12 +14,14 @@ import (
 	"cellbox/internal/api"
 	"cellbox/internal/audit"
 	"cellbox/internal/driver/docker"
+	"cellbox/internal/driver/local"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/mcp"
 	"cellbox/internal/pool"
 	"cellbox/internal/proxy"
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
+	"cellbox/internal/store"
 )
 
 const version = "0.2.0"
@@ -134,9 +136,25 @@ func cmdSpecs() {
 	}
 }
 
+func newDriver(name, image string) (sandbox.Driver, func() error, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "docker":
+		drv, err := docker.NewDriver(image)
+		if err != nil {
+			return nil, nil, err
+		}
+		return drv, drv.Close, nil
+	case "local":
+		return local.NewDriver(), func() error { return nil }, nil
+	default:
+		return nil, nil, fmt.Errorf("unknown driver %q (supported: docker, local)", name)
+	}
+}
+
 func cmdRun(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	spec := fs.String("spec", "", "Named spec preset (coding|python-dev|node-dev|strict-interpreter)")
+	driverName := fs.String("driver", "docker", "Sandbox driver (docker|local)")
+	spec := fs.String("spec", "", "Named spec preset (coding|python-dev|node-dev|strict-interpreter|browser)")
 	image := fs.String("image", "", "Container image (default: cellbox-base:latest)")
 	profile := fs.String("profile", "", "Sandbox profile (coding|python|node)")
 	workspace := fs.String("workspace", "", "Optional host directory to mount at /workspace")
@@ -153,12 +171,12 @@ func cmdRun(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	drv, err := docker.NewDriver(*image)
+	drv, closeDrv, err := newDriver(*driverName, *image)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
-	defer drv.Close()
+	defer closeDrv()
 
 	mgr := sandbox.NewManager(drv)
 	sb, err := mgr.Create(ctx, sandbox.SandboxConfig{
@@ -196,6 +214,7 @@ func cmdRun(ctx context.Context, args []string) {
 
 func cmdCode(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("code", flag.ExitOnError)
+	driverName := fs.String("driver", "docker", "Sandbox driver (docker|local)")
 	lang := fs.String("lang", "python", "Language (python|javascript|bash|sh)")
 	image := fs.String("image", "", "Container image (default: cellbox-base:latest)")
 	timeout := fs.Duration("timeout", 30*time.Second, "Execution timeout")
@@ -207,12 +226,12 @@ func cmdCode(ctx context.Context, args []string) {
 		os.Exit(1)
 	}
 
-	drv, err := docker.NewDriver(*image)
+	drv, closeDrv, err := newDriver(*driverName, *image)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
-	defer drv.Close()
+	defer closeDrv()
 
 	mgr := sandbox.NewManager(drv)
 	runner := interpreter.NewRunner(mgr, nil)
@@ -234,22 +253,24 @@ func cmdCode(ctx context.Context, args []string) {
 
 func cmdDaemon(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
+	driverName := fs.String("driver", "docker", "Sandbox driver (docker|local)")
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP API & Web UI listen address")
 	image := fs.String("image", "", "Container image (default: cellbox-base:latest)")
 	poolSize := fs.Int("pool", 2, "Warm container pool size (0 to disable)")
 	maxSandboxes := fs.Int("max-sandboxes", 32, "Maximum concurrent sandboxes (0 = unlimited)")
 	apiKey := fs.String("api-key", "", "Optional Bearer API key for /v1/* endpoints")
 	snapDir := fs.String("snapshot-dir", "", "Directory for workspace snapshots (empty = in-memory)")
+	stateFile := fs.String("state-file", "", "Optional JSON file path to persist audit logs across restarts")
 	allowDomains := fs.String("allow-domains", "", "Comma-separated egress allowlist domains (enables proxy)")
 	runtime := fs.String("runtime", "", "OCI runtime for containers (e.g. runsc for gVisor)")
 	_ = fs.Parse(args)
 
-	drv, err := docker.NewDriver(*image)
+	drv, closeDrv, err := newDriver(*driverName, *image)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
-	defer drv.Close()
+	defer closeDrv()
 
 	mgr := sandbox.NewManager(drv)
 	mgr.SetMaxSandboxes(*maxSandboxes)
@@ -257,6 +278,17 @@ func cmdDaemon(ctx context.Context, args []string) {
 	defer func() { _ = mgr.DestroyAll(context.Background()) }()
 
 	auditLog := audit.NewLogger(500)
+	if *stateFile != "" {
+		st := store.New(*stateFile)
+		if loaded, loadErr := st.Load(); loadErr == nil {
+			for i := len(loaded.AuditEvents) - 1; i >= 0; i-- {
+				auditLog.Record(loaded.AuditEvents[i])
+			}
+		}
+		defer func() {
+			_ = st.Save(store.State{AuditEvents: auditLog.Recent(500)})
+		}()
+	}
 	var egressProxy *proxy.AllowlistProxy
 	var baseCfg sandbox.SandboxConfig
 	baseCfg.Runtime = *runtime
@@ -336,17 +368,18 @@ func cmdDaemon(ctx context.Context, args []string) {
 
 func cmdMCP(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	driverName := fs.String("driver", "docker", "Sandbox driver (docker|local)")
 	image := fs.String("image", "", "Container image (default: cellbox-base:latest)")
 	poolSize := fs.Int("pool", 1, "Warm container pool size (0 to disable)")
 	snapDir := fs.String("snapshot-dir", "", "Directory for workspace snapshots (empty = in-memory)")
 	_ = fs.Parse(args)
 
-	drv, err := docker.NewDriver(*image)
+	drv, closeDrv, err := newDriver(*driverName, *image)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
-	defer drv.Close()
+	defer closeDrv()
 
 	mgr := sandbox.NewManager(drv)
 	mgr.StartReaper(ctx, 30*time.Second)

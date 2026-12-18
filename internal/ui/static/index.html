@@ -152,6 +152,7 @@
         <select id="spec-select"></select>
       </div>
       <button onclick="createSandbox()">+ New Sandbox</button>
+      <button class="secondary" onclick="forkSandbox()">Fork Active Sandbox</button>
       <div class="list" id="sandbox-list"></div>
 
       <h2 style="margin-top:8px;">Snapshots</h2>
@@ -186,6 +187,9 @@
               <option value="javascript">JavaScript (Node)</option>
               <option value="bash">Bash</option>
             </select>
+            <label class="row" style="margin:0; gap:4px; cursor:pointer;">
+              <input type="checkbox" id="code-kernel" style="width:auto;" /> Stateful Kernel
+            </label>
             <button onclick="runCode()">Run Code</button>
           </div>
           <textarea id="code-src" class="code">print("Hello from CellBox!", sum(range(10)))</textarea>
@@ -196,8 +200,17 @@
           <div class="row" style="margin-bottom:8px;">
             <input id="file-path" class="mono" value="/workspace" />
             <button class="secondary" onclick="listFiles()">List</button>
+            <button class="secondary" onclick="gitStatus()">Git Status</button>
+            <button class="secondary" onclick="gitDiff()">Git Diff</button>
           </div>
           <div class="list" id="file-list"></div>
+          <div style="margin-top:10px;">
+            <div class="row" style="margin-bottom:6px;">
+              <input id="edit-path" class="mono" placeholder="/workspace/main.py" />
+              <button onclick="saveFile()">Save File</button>
+            </div>
+            <textarea id="edit-content" class="code" placeholder="Click a file above or enter a path to edit..."></textarea>
+          </div>
         </div>
 
         <div id="tab-audit" style="display:none;">
@@ -267,6 +280,12 @@
       activeId = sb.id;
       await refreshAll();
     }
+    async function forkSandbox() {
+      if (!activeId) return alert("Select a sandbox to fork.");
+      const data = await api(`/v1/sandboxes/${activeId}/fork`, { method: "POST", body: JSON.stringify({ count: 1 }) });
+      if (data.forks && data.forks.length > 0) activeId = data.forks[0].id;
+      await refreshAll();
+    }
     async function destroySandbox(id) {
       await api(`/v1/sandboxes/${id}`, { method: "DELETE" });
       if (activeId === id) activeId = "";
@@ -303,13 +322,21 @@
     async function runCode() {
       const out = document.getElementById("code-out");
       out.textContent = "Running...";
+      const lang = document.getElementById("code-lang").value;
+      const code = document.getElementById("code-src").value;
+      const useKernel = document.getElementById("code-kernel").checked;
+      if (useKernel) {
+        if (!activeId) return alert("Create or select a sandbox first for stateful kernel mode.");
+        const res = await api(`/v1/sandboxes/${activeId}/kernel/exec`, {
+          method: "POST",
+          body: JSON.stringify({ language: lang, code })
+        });
+        out.textContent = (res.stdout || "") + (res.stderr ? "\n[stderr]\n" + res.stderr : "") + (res.error ? "\n[error]\n" + res.error : "");
+        return;
+      }
       const res = await api("/v1/code/run", {
         method: "POST",
-        body: JSON.stringify({
-          language: document.getElementById("code-lang").value,
-          code: document.getElementById("code-src").value,
-          sandbox_id: activeId || ""
-        })
+        body: JSON.stringify({ language: lang, code, sandbox_id: activeId || "" })
       });
       out.textContent = (res.stdout || "") + (res.stderr ? "\n[stderr]\n" + res.stderr : "") + `\n[exit ${res.exit_code}]`;
     }
@@ -318,8 +345,31 @@
       const p = document.getElementById("file-path").value || "/workspace";
       const data = await api(`/v1/sandboxes/${activeId}/files?list=true&path=${encodeURIComponent(p)}`);
       document.getElementById("file-list").innerHTML = (data.entries || []).map(f =>
-        `<div class="sb-item"><span class="mono">${f.is_dir ? "[dir] " : ""}${f.path}</span><span class="muted">${f.size} B</span></div>`
+        `<div class="sb-item" onclick="${f.is_dir ? "" : `openFile('${f.path}')`}"><span class="mono">${f.is_dir ? "[dir] " : ""}${f.path}</span><span class="muted">${f.size} B</span></div>`
       ).join("") || `<div class="muted">Empty directory</div>`;
+    }
+    async function openFile(p) {
+      const data = await api(`/v1/sandboxes/${activeId}/files?path=${encodeURIComponent(p)}`);
+      document.getElementById("edit-path").value = p;
+      document.getElementById("edit-content").value = data.content || "";
+    }
+    async function saveFile() {
+      if (!activeId) return;
+      const path = document.getElementById("edit-path").value.trim();
+      const content = document.getElementById("edit-content").value;
+      if (!path) return alert("Enter a file path.");
+      await api(`/v1/sandboxes/${activeId}/files`, { method: "POST", body: JSON.stringify({ path, content }) });
+      await listFiles();
+    }
+    async function gitStatus() {
+      if (!activeId) return;
+      const res = await api(`/v1/sandboxes/${activeId}/git/status`);
+      document.getElementById("edit-content").value = (res.stdout || "") + (res.stderr || "");
+    }
+    async function gitDiff() {
+      if (!activeId) return;
+      const res = await api(`/v1/sandboxes/${activeId}/git/diff`);
+      document.getElementById("edit-content").value = (res.stdout || "") || "(clean working tree)";
     }
     async function createSnapshot() {
       if (!activeId) return;

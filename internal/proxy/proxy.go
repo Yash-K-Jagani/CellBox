@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -23,8 +25,9 @@ var (
 type Config struct {
 	ListenAddr     string
 	AllowedDomains []string
-	// SecretHeaders maps domain -> headerName -> headerValue for host-side secret injection on HTTP requests.
+	// SecretHeaders maps domain -> headerName -> headerValue for host-side secret injection on HTTP/HTTPS requests.
 	SecretHeaders map[string]map[string]string
+	CA            *CA
 	DialTimeout   time.Duration
 	OnDecision    func(host string, allowed bool, reason string)
 }
@@ -41,6 +44,7 @@ type AllowlistProxy struct {
 	listenAddr     string
 	allowedDomains []string
 	secretHeaders  map[string]map[string]string
+	ca             *CA
 	dialTimeout    time.Duration
 	onDecision     func(host string, allowed bool, reason string)
 	allowedCount   atomic.Int64
@@ -50,6 +54,7 @@ type AllowlistProxy struct {
 	// allowPrivateForTest is only for unit tests running local servers on 127.0.0.1.
 	allowPrivateForTest bool
 	dialContext         func(ctx context.Context, network, addr string) (net.Conn, error)
+	upstreamTLSConfig   *tls.Config
 }
 
 // New creates an AllowlistProxy with the given configuration.
@@ -60,13 +65,26 @@ func New(cfg Config) *AllowlistProxy {
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = "127.0.0.1:0"
 	}
+	ca := cfg.CA
+	if ca == nil && len(cfg.SecretHeaders) > 0 {
+		ca, _ = NewEphemeralCA()
+	}
 	return &AllowlistProxy{
 		listenAddr:     cfg.ListenAddr,
 		allowedDomains: normalizeDomains(cfg.AllowedDomains),
 		secretHeaders:  cfg.SecretHeaders,
+		ca:             ca,
 		dialTimeout:    cfg.DialTimeout,
 		onDecision:     cfg.OnDecision,
 	}
+}
+
+// CACertPEM returns the PEM-encoded CA certificate used for selective HTTPS secret injection.
+func (p *AllowlistProxy) CACertPEM() []byte {
+	if p.ca == nil {
+		return nil
+	}
+	return p.ca.CertPEM()
 }
 
 // Stats returns the number of allowed and denied proxy requests.
@@ -132,6 +150,35 @@ func (p *AllowlistProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if p.ca != nil && p.hasSecretsFor(host) {
+		if !p.isDomainAllowed(host) {
+			p.recordDecision(host, false, ErrHostNotAllowed.Error())
+			http.Error(w, ErrHostNotAllowed.Error(), http.StatusForbidden)
+			return
+		}
+		leaf, err := p.ca.SignHost(host)
+		if err != nil {
+			http.Error(w, "tls sign error", http.StatusInternalServerError)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijacking not supported", http.StatusInternalServerError)
+			return
+		}
+		clientConn, _, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+		tlsConn := tls.Server(clientConn, &tls.Config{
+			Certificates: []tls.Certificate{*leaf},
+			MinVersion:   tls.VersionTLS12,
+		})
+		go p.serveMITMConn(r.Context(), tlsConn, host, port)
+		return
+	}
+
 	targetConn, err := p.dialValidated(r.Context(), host, port)
 	if err != nil {
 		status := http.StatusBadGateway
@@ -167,6 +214,82 @@ func (p *AllowlistProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		defer clientConn.Close()
 		_, _ = io.Copy(clientConn, targetConn)
 	}()
+}
+
+func (p *AllowlistProxy) hasSecretsFor(host string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	_, ok := p.secretHeaders[strings.ToLower(strings.TrimSuffix(host, "."))]
+	return ok
+}
+
+func (p *AllowlistProxy) serveMITMConn(ctx context.Context, clientTLS *tls.Conn, host, port string) {
+	defer clientTLS.Close()
+	if err := clientTLS.HandshakeContext(ctx); err != nil {
+		return
+	}
+	br := bufio.NewReader(clientTLS)
+	transport := &http.Transport{
+		TLSClientConfig: p.upstreamTLSConfig,
+		DialTLSContext: func(dCtx context.Context, network, addr string) (net.Conn, error) {
+			rawConn, err := p.dialValidated(dCtx, host, port)
+			if err != nil {
+				return nil, err
+			}
+			tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+			if p.upstreamTLSConfig != nil {
+				tlsCfg = p.upstreamTLSConfig.Clone()
+				if tlsCfg.ServerName == "" {
+					tlsCfg.ServerName = host
+				}
+			}
+			uConn := tls.Client(rawConn, tlsCfg)
+			if err := uConn.HandshakeContext(dCtx); err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			return uConn, nil
+		},
+	}
+	defer transport.CloseIdleConnections()
+
+	for {
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		req.URL.Scheme = "https"
+		req.URL.Host = net.JoinHostPort(host, port)
+		req.RequestURI = ""
+		p.injectSecrets(host, req)
+
+		resp, err := transport.RoundTrip(req)
+		if err != nil {
+			errResp := &http.Response{
+				StatusCode: http.StatusBadGateway,
+				ProtoMajor: 1,
+				ProtoMinor: 1,
+				Body:       io.NopCloser(strings.NewReader(err.Error())),
+			}
+			_ = errResp.Write(clientTLS)
+			return
+		}
+		_ = resp.Write(clientTLS)
+		_ = resp.Body.Close()
+		if req.Close || resp.Close {
+			return
+		}
+	}
+}
+
+func (p *AllowlistProxy) injectSecrets(host string, req *http.Request) {
+	p.mu.RLock()
+	if hdrs, ok := p.secretHeaders[strings.ToLower(strings.TrimSuffix(host, "."))]; ok {
+		for k, v := range hdrs {
+			req.Header.Set(k, v)
+		}
+	}
+	p.mu.RUnlock()
 }
 
 func (p *AllowlistProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {

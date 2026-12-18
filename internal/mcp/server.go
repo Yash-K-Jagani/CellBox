@@ -361,6 +361,60 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return res, false
 
+	case "sandbox_fork":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Count     int    `json:"count"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		forks, err := s.snaps.Fork(ctx, args.SandboxID, args.Count, sandbox.SandboxConfig{})
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return map[string]any{"forks": forks}, false
+
+	case "sandbox_git_status":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		res, err := s.mgr.Exec(ctx, args.SandboxID, sandbox.ExecRequest{Cmd: []string{"git", "status", "--short", "--branch"}})
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
+	case "sandbox_git_diff":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		res, err := s.mgr.Exec(ctx, args.SandboxID, sandbox.ExecRequest{Cmd: []string{"git", "diff"}})
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
+	case "sandbox_git_apply":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Patch     string `json:"patch"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		res, err := s.mgr.Exec(ctx, args.SandboxID, sandbox.ExecRequest{Cmd: []string{"git", "apply", "-"}, Stdin: args.Patch})
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
 	case "sandbox_destroy":
 		var args struct {
 			SandboxID string `json:"sandbox_id"`
@@ -519,6 +573,48 @@ func toolDefinitions() []toolDef {
 					"language":    map[string]any{"type": "string", "description": "python or javascript"},
 					"code":        map[string]any{"type": "string"},
 					"timeout_sec": map[string]any{"type": "number"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_fork",
+			Description: "Fork a sandbox's /workspace into N parallel sandboxes for concurrent exploration.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"count":      map[string]any{"type": "integer", "description": "Number of forks (1-16)"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_git_status",
+			Description: "Run git status --short --branch in /workspace.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"required":   []string{"sandbox_id"},
+				"properties": map[string]any{"sandbox_id": map[string]any{"type": "string"}},
+			},
+		},
+		{
+			Name:        "sandbox_git_diff",
+			Description: "Run git diff in /workspace.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"required":   []string{"sandbox_id"},
+				"properties": map[string]any{"sandbox_id": map[string]any{"type": "string"}},
+			},
+		},
+		{
+			Name:        "sandbox_git_apply",
+			Description: "Apply a unified git patch in /workspace.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "patch"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"patch":      map[string]any{"type": "string"},
 				},
 			},
 		},

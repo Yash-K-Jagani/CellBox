@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from cellbox import CellBoxClient, CellBoxError
+from cellbox.integrations import CellBoxToolkit
 
 
 class _FakeResp(io.BytesIO):
@@ -37,6 +38,23 @@ class TestCellBoxPythonSDK(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0][2], "Bearer tok")
         self.assertEqual(calls[2][0], "DELETE")
+
+    def test_toolkit_dispatch(self):
+        class DummySB:
+            def exec(self, shell=None):
+                return {"exit_code": 0, "stdout": shell}
+            def kernel_exec(self, lang, code):
+                return {"stdout": "ok"}
+            def read_file(self, path):
+                return "content"
+            def write_file(self, path, content):
+                return {"status": "ok"}
+
+        tk = CellBoxToolkit(DummySB())
+        self.assertEqual(len(tk.openai_tools()), 4)
+        self.assertEqual(len(tk.as_callables()), 4)
+        out = json.loads(tk.dispatch("run_shell", '{"command": "ls"}'))
+        self.assertEqual(out["stdout"], "ls")
 
 
 if __name__ == "__main__":

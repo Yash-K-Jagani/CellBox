@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
@@ -100,5 +101,81 @@ func TestProxySecretInjectionAndDenial(t *testing.T) {
 	p.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden for disallowed host, got %d", rec2.Code)
+	}
+}
+
+func TestHTTPSSecretInjectionMITM(t *testing.T) {
+	ca, err := NewEphemeralCA()
+	if err != nil {
+		t.Fatalf("NewEphemeralCA failed: %v", err)
+	}
+	upstreamCert, err := ca.SignHost("api.example.com")
+	if err != nil {
+		t.Fatalf("SignHost failed: %v", err)
+	}
+
+	var gotAuth string
+	p := New(Config{
+		AllowedDomains: []string{"127.0.0.1"},
+		SecretHeaders: map[string]map[string]string{
+			"127.0.0.1": {"Authorization": "Bearer https-secret"},
+		},
+		CA: ca,
+	})
+	p.allowPrivateForTest = true
+	p.upstreamTLSConfig = &tls.Config{RootCAs: ca.CertPool(), ServerName: "api.example.com"}
+	p.dialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			defer serverConn.Close()
+			tlsSrv := tls.Server(serverConn, &tls.Config{
+				Certificates: []tls.Certificate{*upstreamCert},
+			})
+			if err := tlsSrv.Handshake(); err != nil {
+				return
+			}
+			req, err := http.ReadRequest(bufio.NewReader(tlsSrv))
+			if err != nil {
+				return
+			}
+			gotAuth = req.Header.Get("Authorization")
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				ProtoMajor: 1,
+				ProtoMinor: 1,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("https-ok")),
+			}
+			_ = resp.Write(tlsSrv)
+		}()
+		return clientConn, nil
+	}
+
+	clientSide, proxySide := net.Pipe()
+	go p.serveMITMConn(context.Background(), tls.Server(proxySide, &tls.Config{
+		Certificates: []tls.Certificate{*upstreamCert},
+	}), "127.0.0.1", "443")
+
+	tlsClient := tls.Client(clientSide, &tls.Config{
+		RootCAs:    ca.CertPool(),
+		ServerName: "api.example.com",
+	})
+	defer tlsClient.Close()
+	if err := tlsClient.Handshake(); err != nil {
+		t.Fatalf("client TLS handshake failed: %v", err)
+	}
+	_, _ = io.WriteString(tlsClient, "GET /v1/secret HTTP/1.1\r\nHost: 127.0.0.1:443\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(tlsClient), nil)
+	if err != nil {
+		t.Fatalf("ReadResponse failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || string(body) != "https-ok" {
+		t.Fatalf("unexpected HTTPS response: %d %q", resp.StatusCode, string(body))
+	}
+	if gotAuth != "Bearer https-secret" {
+		t.Fatalf("expected injected HTTPS Authorization header, got %q", gotAuth)
 	}
 }
