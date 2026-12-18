@@ -99,6 +99,7 @@ func (d *Driver) Create(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbo
 	pidsLimit := cfg.Limits.PIDsLimit
 	hostCfg := &container.HostConfig{
 		NetworkMode:    container.NetworkMode(cfg.NetworkMode),
+		Runtime:        cfg.Runtime,
 		CapDrop:        []string{"ALL"},
 		SecurityOpt:    []string{"no-new-privileges:true"},
 		ReadonlyRootfs: roRoot,

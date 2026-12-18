@@ -1,0 +1,11 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cellbox"
+version = "0.2.0"
+description = "Python SDK for the CellBox AI Agent Sandbox"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = []

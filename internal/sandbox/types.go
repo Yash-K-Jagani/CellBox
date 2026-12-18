@@ -53,6 +53,7 @@ type SandboxConfig struct {
 	TTL               time.Duration     `json:"ttl,omitempty"`
 	ReadOnlyRootfs    *bool             `json:"read_only_rootfs,omitempty"`
 	ProxyURL          string            `json:"proxy_url,omitempty"`
+	Runtime           string            `json:"runtime,omitempty"`
 }
 
 // Sandbox represents a live or recently stopped sandbox instance.

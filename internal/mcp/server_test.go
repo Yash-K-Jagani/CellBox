@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -82,5 +84,13 @@ func TestMCPStdioLifecycle(t *testing.T) {
 	}
 	if resp3.Error != nil {
 		t.Fatalf("unexpected tools/call error: %+v", resp3.Error)
+	}
+
+	// Verify HTTP POST /mcp transport
+	httpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":10,"method":"tools/list"}`))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httpReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /mcp, got %d", rec.Code)
 	}
 }

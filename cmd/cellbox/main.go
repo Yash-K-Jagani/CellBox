@@ -143,6 +143,7 @@ func cmdRun(ctx context.Context, args []string) {
 	network := fs.String("network", "", "Network mode (none|bridge)")
 	memMB := fs.Int64("memory", 0, "Memory limit in MB")
 	cpus := fs.Float64("cpus", 0, "CPU limit")
+	runtime := fs.String("runtime", "", "OCI runtime (e.g. runsc for gVisor, kata)")
 	timeout := fs.Duration("timeout", 30*time.Second, "Command execution timeout")
 	_ = fs.Parse(args)
 
@@ -166,6 +167,7 @@ func cmdRun(ctx context.Context, args []string) {
 		Image:             *image,
 		WorkspaceHostPath: *workspace,
 		NetworkMode:       *network,
+		Runtime:           *runtime,
 		Limits: sandbox.ResourceLimits{
 			MemoryMB: *memMB,
 			CPUs:     *cpus,
@@ -239,6 +241,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 	apiKey := fs.String("api-key", "", "Optional Bearer API key for /v1/* endpoints")
 	snapDir := fs.String("snapshot-dir", "", "Directory for workspace snapshots (empty = in-memory)")
 	allowDomains := fs.String("allow-domains", "", "Comma-separated egress allowlist domains (enables proxy)")
+	runtime := fs.String("runtime", "", "OCI runtime for containers (e.g. runsc for gVisor)")
 	_ = fs.Parse(args)
 
 	drv, err := docker.NewDriver(*image)
@@ -256,6 +259,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 	auditLog := audit.NewLogger(500)
 	var egressProxy *proxy.AllowlistProxy
 	var baseCfg sandbox.SandboxConfig
+	baseCfg.Runtime = *runtime
 
 	if *allowDomains != "" {
 		domains := strings.Split(*allowDomains, ",")
@@ -301,6 +305,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 	runner := interpreter.NewRunner(mgr, p)
 	snaps := snapshot.NewManager(mgr, *snapDir)
 	srv := api.NewServer(mgr, p, runner, snaps)
+	srv.SetMCPHandler(mcp.NewServer(mgr, p, runner, snaps))
 	srv.SetAuditLogger(auditLog)
 	if egressProxy != nil {
 		srv.SetProxy(egressProxy)

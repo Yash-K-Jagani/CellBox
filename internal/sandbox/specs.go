@@ -53,11 +53,20 @@ var builtinSpecs = map[string]Spec{
 		TTL:            10 * time.Minute,
 		ReadOnlyRootfs: true,
 	},
+	"browser": {
+		Name:           "browser",
+		Description:    "Headless Chromium + Playwright browser automation spec (1536MB RAM, 2.0 CPU)",
+		Profile:        ProfileNode,
+		Limits:         ResourceLimits{MemoryMB: 1536, CPUs: 2.0, PIDsLimit: 256},
+		NetworkMode:    NetworkBridge,
+		TTL:            30 * time.Minute,
+		ReadOnlyRootfs: false,
+	},
 }
 
 // ListSpecs returns all built-in CellBox specs.
 func ListSpecs() []Spec {
-	order := []string{"coding", "python-dev", "node-dev", "strict-interpreter"}
+	order := []string{"coding", "python-dev", "node-dev", "strict-interpreter", "browser"}
 	out := make([]Spec, 0, len(order))
 	for _, name := range order {
 		if sp, ok := builtinSpecs[name]; ok {

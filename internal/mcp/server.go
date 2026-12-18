@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"time"
 
 	"cellbox/internal/interpreter"
+	"cellbox/internal/kernel"
 	"cellbox/internal/pool"
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
@@ -20,6 +22,7 @@ type Server struct {
 	pool   *pool.Pool
 	runner *interpreter.Runner
 	snaps  *snapshot.Manager
+	kernel *kernel.Manager
 }
 
 // NewServer creates an MCP Server backed by CellBox subsystems.
@@ -29,6 +32,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		pool:   p,
 		runner: runner,
 		snaps:  snaps,
+		kernel: kernel.NewManager(mgr),
 	}
 }
 
@@ -97,6 +101,31 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		}
 	}
 	return scanner.Err()
+}
+
+// ServeHTTP handles a single JSON-RPC 2.0 MCP request over HTTP POST (/mcp).
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req rpcRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: -32700, Message: "parse error: " + err.Error()},
+		})
+		return
+	}
+	if len(req.ID) == 0 || string(req.ID) == "null" {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	resp := s.handleRequest(r.Context(), req)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse {
@@ -308,6 +337,30 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	case "sandbox_list_specs":
 		return map[string]any{"specs": sandbox.ListSpecs()}, false
 
+	case "sandbox_kernel_exec":
+		var args struct {
+			SandboxID  string  `json:"sandbox_id"`
+			Language   string  `json:"language"`
+			Code       string  `json:"code"`
+			TimeoutSec float64 `json:"timeout_sec"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		req := kernel.ExecRequest{
+			SandboxID: args.SandboxID,
+			Language:  args.Language,
+			Code:      args.Code,
+		}
+		if args.TimeoutSec > 0 {
+			req.Timeout = time.Duration(args.TimeoutSec * float64(time.Second))
+		}
+		res, err := s.kernel.Exec(ctx, req)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
 	case "sandbox_destroy":
 		var args struct {
 			SandboxID string `json:"sandbox_id"`
@@ -453,6 +506,20 @@ func toolDefinitions() []toolDef {
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "sandbox_kernel_exec",
+			Description: "Run Python or JavaScript code in a persistent stateful REPL kernel inside a sandbox (variables and imports persist across calls).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "language", "code"},
+				"properties": map[string]any{
+					"sandbox_id":  map[string]any{"type": "string"},
+					"language":    map[string]any{"type": "string", "description": "python or javascript"},
+					"code":        map[string]any{"type": "string"},
+					"timeout_sec": map[string]any{"type": "number"},
+				},
 			},
 		},
 		{

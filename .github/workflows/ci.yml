@@ -1,0 +1,33 @@
+name: CellBox CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Run Go race tests
+        run: go test -race -v ./...
+      - name: Build cross-platform binaries
+        run: |
+          GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o dist/cellbox-linux-amd64 ./cmd/cellbox
+          GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o dist/cellbox-darwin-arm64 ./cmd/cellbox
+          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o dist/cellbox-windows-amd64.exe ./cmd/cellbox
+
+  python-sdk-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python SDK unit tests
+        run: PYTHONPATH=sdk/python python -m unittest discover -s sdk/python/tests -v

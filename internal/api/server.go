@@ -13,6 +13,7 @@ import (
 
 	"cellbox/internal/audit"
 	"cellbox/internal/interpreter"
+	"cellbox/internal/kernel"
 	"cellbox/internal/pool"
 	"cellbox/internal/proxy"
 	"cellbox/internal/sandbox"
@@ -26,8 +27,10 @@ type Server struct {
 	pool   *pool.Pool
 	runner *interpreter.Runner
 	snaps  *snapshot.Manager
+	kernel *kernel.Manager
 	audit  *audit.Logger
 	proxy  *proxy.AllowlistProxy
+	mcp    http.Handler
 	apiKey string
 	mux    *http.ServeMux
 }
@@ -39,6 +42,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		pool:   p,
 		runner: runner,
 		snaps:  snaps,
+		kernel: kernel.NewManager(mgr),
 		audit:  audit.NewLogger(500),
 		mux:    http.NewServeMux(),
 	}
@@ -61,6 +65,11 @@ func (s *Server) SetAuditLogger(l *audit.Logger) {
 // SetProxy attaches the egress proxy for live stats reporting.
 func (s *Server) SetProxy(p *proxy.AllowlistProxy) {
 	s.proxy = p
+}
+
+// SetMCPHandler mounts a Streamable HTTP MCP handler at POST /mcp.
+func (s *Server) SetMCPHandler(h http.Handler) {
+	s.mcp = h
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +102,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/snapshots", s.handleCreateSnapshot)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/snapshots", s.handleListSnapshots)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/snapshots/{snapId}/restore", s.handleRestoreSnapshot)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
+	s.mux.HandleFunc("POST /mcp", s.handleMCP)
+}
+
+func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
+	if s.mcp == nil {
+		http.Error(w, "MCP HTTP endpoint not configured", http.StatusNotFound)
+		return
+	}
+	s.mcp.ServeHTTP(w, r)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -398,6 +417,33 @@ func (s *Server) handleRestoreSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit.Record(audit.Event{Action: "snapshot.restore", SandboxID: id, Detail: snapID, Status: "ok"})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restored", "snapshot_id": snapID})
+}
+
+func (s *Server) handleKernelExec(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Language   string  `json:"language"`
+		Code       string  `json:"code"`
+		TimeoutSec float64 `json:"timeout_sec,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	kReq := kernel.ExecRequest{
+		SandboxID: r.PathValue("id"),
+		Language:  req.Language,
+		Code:      req.Code,
+	}
+	if req.TimeoutSec > 0 {
+		kReq.Timeout = time.Duration(req.TimeoutSec * float64(time.Second))
+	}
+	res, err := s.kernel.Exec(r.Context(), kReq)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "kernel.exec", SandboxID: kReq.SandboxID, Detail: res.Language, Status: "ok", DurationMS: res.Duration.Milliseconds()})
+	writeJSON(w, http.StatusOK, res)
 }
 
 type runCodeAPIRequest struct {

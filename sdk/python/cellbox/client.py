@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Iterator
+
+
+class CellBoxError(RuntimeError):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(f"CellBox API error ({status}): {message}")
+        self.status = status
+        self.message = message
+
+
+class SandboxSession:
+    """Context-managed handle to a live CellBox sandbox."""
+
+    def __init__(self, client: CellBoxClient, data: dict[str, Any]) -> None:
+        self._client = client
+        self.data = data
+        self.id: str = data["id"]
+
+    def __enter__(self) -> SandboxSession:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.destroy()
+
+    def exec(
+        self,
+        shell: str | None = None,
+        cmd: list[str] | None = None,
+        work_dir: str | None = None,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if shell is not None:
+            payload["shell"] = shell
+        if cmd is not None:
+            payload["cmd"] = cmd
+        if work_dir is not None:
+            payload["work_dir"] = work_dir
+        if timeout_sec is not None:
+            payload["timeout_sec"] = timeout_sec
+        return self._client._request("POST", f"/v1/sandboxes/{self.id}/exec", payload)
+
+    def exec_stream(self, shell: str, timeout_sec: float | None = None) -> Iterator[dict[str, Any]]:
+        payload: dict[str, Any] = {"shell": shell}
+        if timeout_sec is not None:
+            payload["timeout_sec"] = timeout_sec
+        return self._client._stream_sse(f"/v1/sandboxes/{self.id}/exec/stream", payload)
+
+    def kernel_exec(self, language: str, code: str, timeout_sec: float | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"language": language, "code": code}
+        if timeout_sec is not None:
+            payload["timeout_sec"] = timeout_sec
+        return self._client._request("POST", f"/v1/sandboxes/{self.id}/kernel/exec", payload)
+
+    def write_file(self, path: str, content: str) -> dict[str, Any]:
+        return self._client._request("POST", f"/v1/sandboxes/{self.id}/files", {"path": path, "content": content})
+
+    def batch_write(self, files: dict[str, str]) -> dict[str, Any]:
+        return self._client._request("POST", f"/v1/sandboxes/{self.id}/files/batch", {"files": files})
+
+    def read_file(self, path: str) -> str:
+        q = urllib.parse.urlencode({"path": path})
+        res = self._client._request("GET", f"/v1/sandboxes/{self.id}/files?{q}")
+        return res.get("content", "")
+
+    def list_dir(self, path: str = "/workspace") -> list[dict[str, Any]]:
+        q = urllib.parse.urlencode({"path": path, "list": "true"})
+        res = self._client._request("GET", f"/v1/sandboxes/{self.id}/files?{q}")
+        return res.get("entries", [])
+
+    def snapshot(self, label: str = "") -> dict[str, Any]:
+        return self._client._request("POST", f"/v1/sandboxes/{self.id}/snapshots", {"label": label})
+
+    def restore(self, snapshot_id: str) -> dict[str, Any]:
+        return self._client._request("POST", f"/v1/sandboxes/{self.id}/snapshots/{snapshot_id}/restore", {})
+
+    def destroy(self) -> None:
+        self._client.destroy_sandbox(self.id)
+
+
+class CellBoxClient:
+    """Zero-dependency Python client for the CellBox HTTP/SSE daemon."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8080", api_key: str | None = None, timeout: float = 60.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def health(self) -> dict[str, Any]:
+        return self._request("GET", "/healthz")
+
+    def specs(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/v1/specs").get("specs", [])
+
+    def stats(self) -> dict[str, Any]:
+        return self._request("GET", "/v1/stats")
+
+    def sandbox(
+        self,
+        spec: str | None = None,
+        profile: str | None = None,
+        network_mode: str | None = None,
+        workspace_host_path: str | None = None,
+    ) -> SandboxSession:
+        payload: dict[str, Any] = {}
+        if spec:
+            payload["spec"] = spec
+        if profile:
+            payload["profile"] = profile
+        if network_mode:
+            payload["network_mode"] = network_mode
+        if workspace_host_path:
+            payload["workspace_host_path"] = workspace_host_path
+        data = self._request("POST", "/v1/sandboxes", payload)
+        return SandboxSession(self, data)
+
+    def run_code(
+        self,
+        language: str,
+        code: str,
+        sandbox_id: str | None = None,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"language": language, "code": code}
+        if sandbox_id:
+            payload["sandbox_id"] = sandbox_id
+        if timeout_sec is not None:
+            payload["timeout_sec"] = timeout_sec
+        return self._request("POST", "/v1/code/run", payload)
+
+    def destroy_sandbox(self, sandbox_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/v1/sandboxes/{sandbox_id}")
+
+    def _headers(self) -> dict[str, str]:
+        h = {"Content-Type": "application/json"}
+        if self.api_key:
+            h["Authorization"] = f"Bearer {self.api_key}"
+        return h
+
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(self.base_url + path, data=data, headers=self._headers(), method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                msg = json.loads(raw).get("error", raw)
+            except Exception:
+                msg = raw
+            raise CellBoxError(e.code, msg) from e
+
+    def _stream_sse(self, path: str, body: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(self.base_url + path, data=data, headers=self._headers(), method="POST")
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if line.startswith("data: "):
+                    yield json.loads(line[6:])

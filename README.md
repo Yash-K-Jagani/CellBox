@@ -6,10 +6,12 @@
 
 - **Hardened Docker Driver** (`internal/driver/docker`): `--cap-drop=ALL`, `no-new-privileges`, non-root `sandbox` user, read-only rootfs with writable `/workspace` and `/tmp`, CPU/memory/PID limits, and automatic TTL cleanup.
 - **Warm Container Pool** (`internal/pool`): Pre-boots idle containers for low-latency acquisition.
-- **Code Interpreter** (`internal/interpreter`): Fast `python`, `javascript` (`node`), `bash`, and `sh` snippet execution.
+- **Code Interpreter & Stateful Kernels** (`internal/interpreter`, `internal/kernel`): Fast `python`, `javascript` (`node`), `bash`, and `sh` snippet execution, plus persistent stateful Python/Node REPL kernels (`/v1/sandboxes/{id}/kernel/exec`).
 - **Egress Allowlist Proxy** (`internal/proxy`): Host-side HTTP/CONNECT proxy with domain allowlisting, DNS/IP SSRF blocking (private/loopback/metadata IPs), and optional host-side secret header injection.
 - **Workspace Snapshots & Rollback** (`internal/snapshot`): Gzip-compressed `/workspace` checkpoints so agents can rewind safely.
-- **HTTP API & MCP Server** (`internal/api`, `internal/mcp`): REST control plane and JSON-RPC 2.0 stdio MCP server.
+- **Web Dashboard, HTTP/SSE API & MCP Server** (`internal/ui`, `internal/api`, `internal/mcp`): Embedded CellBox Studio UI (`/`), REST + SSE control plane, and both `stdio` + Streamable HTTP (`POST /mcp`) MCP server.
+- **Python & TypeScript SDKs** (`sdk/python`, `sdk/typescript`): Zero-dependency clients for driving CellBox sandboxes programmatically.
+- **Browser & gVisor Support** (`docker/browser.Dockerfile`, `--runtime runsc`): Playwright/Chromium spec (`browser`) and pluggable OCI runtime flag.
 
 ## Quick Start
 
