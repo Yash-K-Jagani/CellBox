@@ -42,6 +42,7 @@ func DefaultLimits() ResourceLimits {
 // SandboxConfig defines how a sandbox should be provisioned.
 type SandboxConfig struct {
 	ID                string            `json:"id,omitempty"`
+	TenantID          string            `json:"tenant_id,omitempty"`
 	Spec              string            `json:"spec,omitempty"`
 	Profile           string            `json:"profile,omitempty"`
 	Template          string            `json:"template,omitempty"`
@@ -60,6 +61,7 @@ type SandboxConfig struct {
 // Sandbox represents a live or recently stopped sandbox instance.
 type Sandbox struct {
 	ID        string        `json:"id"`
+	TenantID  string        `json:"tenant_id,omitempty"`
 	DriverID  string        `json:"driver_id"`
 	Profile   string        `json:"profile"`
 	Image     string        `json:"image"`

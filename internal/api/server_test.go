@@ -191,3 +191,28 @@ func TestClusterAutoPlacementAndStickyProxy(t *testing.T) {
 		t.Fatalf("expected 200 sticky proxy GET, got %d", rec.Code)
 	}
 }
+
+func TestPerTenantMaxSandboxesQuota(t *testing.T) {
+	mgr := sandbox.NewManager(&apiFakeDriver{})
+	srv := NewServer(mgr, nil, interpreter.NewRunner(mgr, nil), snapshot.NewManager(mgr, ""))
+	_, tok, err := srv.KeyStore().CreateKey("tenant-q", "operator", 1)
+	if err != nil {
+		t.Fatalf("CreateKey failed: %v", err)
+	}
+
+	req1 := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", bytes.NewBufferString(`{}`))
+	req1.Header.Set("Authorization", "Bearer "+tok)
+	rec1 := httptest.NewRecorder()
+	srv.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on first sandbox, got %d", rec1.Code)
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/sandboxes", bytes.NewBufferString(`{}`))
+	req2.Header.Set("Authorization", "Bearer "+tok)
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on second sandbox exceeding tenant quota, got %d", rec2.Code)
+	}
+}

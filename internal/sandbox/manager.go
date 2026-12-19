@@ -126,6 +126,9 @@ func (m *Manager) Create(ctx context.Context, cfg SandboxConfig) (*Sandbox, erro
 	if err != nil {
 		return nil, fmt.Errorf("create sandbox: %w", err)
 	}
+	if cfg.TenantID != "" {
+		sb.TenantID = cfg.TenantID
+	}
 
 	m.mu.Lock()
 	m.sandboxes[sb.ID] = sb

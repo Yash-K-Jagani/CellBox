@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"cellbox/internal/sandbox"
 )
@@ -75,9 +76,13 @@ func (p *Pool) Acquire(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbox
 	}
 
 	if canUseWarm(cfg) {
-		p.mu.Lock()
-		list := p.idle[prof]
-		if len(list) > 0 {
+		for {
+			p.mu.Lock()
+			list := p.idle[prof]
+			if len(list) == 0 {
+				p.mu.Unlock()
+				break
+			}
 			sb := list[len(list)-1]
 			p.idle[prof] = list[:len(list)-1]
 			closed := p.closed
@@ -86,10 +91,14 @@ func (p *Pool) Acquire(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbox
 			if !closed {
 				p.replenishAsync(context.Background(), prof)
 			}
+			// Discard stale sandboxes that are expired or near expiry (<1m remaining).
+			if !sb.ExpiresAt.IsZero() && time.Until(sb.ExpiresAt) < time.Minute {
+				_ = p.mgr.Destroy(context.Background(), sb.ID)
+				continue
+			}
 			p.warmHits.Add(1)
 			return sb, nil
 		}
-		p.mu.Unlock()
 	}
 
 	p.coldStarts.Add(1)

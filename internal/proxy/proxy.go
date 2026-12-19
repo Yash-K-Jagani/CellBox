@@ -55,6 +55,7 @@ type AllowlistProxy struct {
 	allowPrivateForTest bool
 	dialContext         func(ctx context.Context, network, addr string) (net.Conn, error)
 	upstreamTLSConfig   *tls.Config
+	httpTransport       *http.Transport
 }
 
 // New creates an AllowlistProxy with the given configuration.
@@ -69,7 +70,7 @@ func New(cfg Config) *AllowlistProxy {
 	if ca == nil && len(cfg.SecretHeaders) > 0 {
 		ca, _ = NewEphemeralCA()
 	}
-	return &AllowlistProxy{
+	p := &AllowlistProxy{
 		listenAddr:     cfg.ListenAddr,
 		allowedDomains: normalizeDomains(cfg.AllowedDomains),
 		secretHeaders:  cfg.SecretHeaders,
@@ -77,6 +78,19 @@ func New(cfg Config) *AllowlistProxy {
 		dialTimeout:    cfg.DialTimeout,
 		onDecision:     cfg.OnDecision,
 	}
+	p.httpTransport = &http.Transport{
+		MaxIdleConns:        64,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			h, prt, err := splitHostPort(addr, "80")
+			if err != nil {
+				return nil, err
+			}
+			return p.dialValidated(ctx, h, prt)
+		},
+	}
+	return p
 }
 
 // CACertPEM returns the PEM-encoded CA certificate used for selective HTTPS secret injection.
@@ -298,7 +312,7 @@ func (p *AllowlistProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, port, err := splitHostPort(r.URL.Host, "80")
+	host, _, err := splitHostPort(r.URL.Host, "80")
 	if err != nil {
 		http.Error(w, "invalid target host", http.StatusBadRequest)
 		return
@@ -312,31 +326,17 @@ func (p *AllowlistProxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
-	outReq.Header.Del("Proxy-Connection")
-	outReq.Header.Del("Proxy-Authenticate")
-	outReq.Header.Del("Proxy-Authorization")
+	for _, h := range []string{
+		"Connection", "Keep-Alive", "Proxy-Connection", "Proxy-Authenticate",
+		"Proxy-Authorization", "Te", "Trailers", "Transfer-Encoding", "Upgrade",
+	} {
+		outReq.Header.Del(h)
+	}
 
 	// Inject host-side secret headers if configured for this domain.
-	p.mu.RLock()
-	if hdrs, ok := p.secretHeaders[strings.ToLower(host)]; ok {
-		for k, v := range hdrs {
-			outReq.Header.Set(k, v)
-		}
-	}
-	p.mu.RUnlock()
+	p.injectSecrets(host, outReq)
 
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			h, prt, err := splitHostPort(addr, port)
-			if err != nil {
-				return nil, err
-			}
-			return p.dialValidated(ctx, h, prt)
-		},
-	}
-	defer transport.CloseIdleConnections()
-
-	resp, err := transport.RoundTrip(outReq)
+	resp, err := p.httpTransport.RoundTrip(outReq)
 	if err != nil {
 		status := http.StatusBadGateway
 		if errors.Is(err, ErrHostNotAllowed) || errors.Is(err, ErrBlockedIP) {

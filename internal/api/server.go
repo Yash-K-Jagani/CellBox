@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,6 +100,10 @@ func (s *Server) SetClusterSchedule(enabled bool) {
 	s.clusterSchedule = enabled
 }
 
+type ctxKey string
+
+const ctxKeyAuth ctxKey = "cellbox_auth"
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.auth.Enabled() && strings.HasPrefix(r.URL.Path, "/v1/") {
 		sk, err := s.auth.Authenticate(r.Header.Get("Authorization"))
@@ -110,6 +115,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, err)
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), ctxKeyAuth, sk))
 	}
 	// Sticky reverse-proxy for sandboxes hosted on remote cluster workers.
 	if strings.HasPrefix(r.URL.Path, "/v1/sandboxes/") {
@@ -284,6 +290,22 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, &cfg); err != nil {
 				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+	}
+
+	if sk, ok := r.Context().Value(ctxKeyAuth).(auth.ScopedKey); ok {
+		cfg.TenantID = sk.TenantID
+		if sk.MaxSandboxes > 0 {
+			tenantCount := 0
+			for _, existing := range s.mgr.List() {
+				if existing.TenantID == sk.TenantID {
+					tenantCount++
+				}
+			}
+			if tenantCount >= sk.MaxSandboxes {
+				writeError(w, http.StatusTooManyRequests, fmt.Errorf("tenant %q reached max_sandboxes (%d)", sk.TenantID, sk.MaxSandboxes))
 				return
 			}
 		}
