@@ -14,4 +14,21 @@ func TestClusterRegistry(t *testing.T) {
 	if len(live) != 1 || live[0].ID != "w1" {
 		t.Fatalf("expected only w1 live, got %+v", live)
 	}
+
+	reg.Register(WorkerNode{ID: "w3", Addr: "http://10.0.0.4:8080", MaxSandboxes: 10, ActiveCount: 2})
+	reg.Register(WorkerNode{ID: "w4", Addr: "http://10.0.0.5:8080", MaxSandboxes: 10, ActiveCount: 0})
+	best, ok := reg.LeastLoaded(1 * time.Minute)
+	if !ok || best.ID != "w4" {
+		t.Fatalf("expected w4 as least loaded, got %+v ok=%v", best, ok)
+	}
+
+	rt := NewRouter()
+	rt.Bind("cb-1", best.Addr)
+	if addr, ok := rt.Lookup("cb-1"); !ok || addr != best.Addr {
+		t.Fatalf("expected route to %s, got %s", best.Addr, addr)
+	}
+	rt.Unbind("cb-1")
+	if _, ok := rt.Lookup("cb-1"); ok {
+		t.Fatalf("expected route to be unbound")
+	}
 }

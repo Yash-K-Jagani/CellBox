@@ -44,6 +44,7 @@ type SandboxConfig struct {
 	ID                string            `json:"id,omitempty"`
 	Spec              string            `json:"spec,omitempty"`
 	Profile           string            `json:"profile,omitempty"`
+	Template          string            `json:"template,omitempty"`
 	Image             string            `json:"image,omitempty"`
 	WorkspaceHostPath string            `json:"workspace_host_path,omitempty"`
 	NetworkMode       string            `json:"network_mode,omitempty"`
@@ -110,6 +111,12 @@ type SandboxStats struct {
 // StatsProvider is an optional interface Drivers can implement for live telemetry.
 type StatsProvider interface {
 	Stats(ctx context.Context, sb *Sandbox) (*SandboxStats, error)
+}
+
+// Pauser is an optional interface Drivers can implement to freeze/resume idle sandboxes.
+type Pauser interface {
+	Pause(ctx context.Context, sb *Sandbox) error
+	Unpause(ctx context.Context, sb *Sandbox) error
 }
 
 // Driver abstracts the underlying isolation backend (Docker, Firecracker, Wasm, etc.).

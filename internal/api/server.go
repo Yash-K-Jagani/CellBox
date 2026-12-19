@@ -14,6 +14,7 @@ import (
 	"cellbox/internal/audit"
 	"cellbox/internal/cluster"
 	"cellbox/internal/eval"
+	"cellbox/internal/events"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/kernel"
 	"cellbox/internal/policy"
@@ -29,11 +30,14 @@ type Server struct {
 	mgr    *sandbox.Manager
 	pool   *pool.Pool
 	runner *interpreter.Runner
-	snaps   *snapshot.Manager
-	kernel  *kernel.Manager
-	eval    *eval.Runner
-	cluster *cluster.Registry
-	audit   *audit.Logger
+	snaps     *snapshot.Manager
+	templates *snapshot.TemplateStore
+	kernel    *kernel.Manager
+	eval      *eval.Runner
+	cluster   *cluster.Registry
+	router    *cluster.Router
+	webhooks  *events.Bus
+	audit     *audit.Logger
 	proxy  *proxy.AllowlistProxy
 	mcp    http.Handler
 	apiKey string
@@ -46,11 +50,14 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		mgr:    mgr,
 		pool:   p,
 		runner: runner,
-		snaps:   snaps,
-		kernel:  kernel.NewManager(mgr),
-		eval:    eval.NewRunner(mgr),
-		cluster: cluster.NewRegistry(),
-		audit:   audit.NewLogger(500),
+		snaps:     snaps,
+		templates: snapshot.NewTemplateStore(snaps),
+		kernel:    kernel.NewManager(mgr),
+		eval:      eval.NewRunner(mgr),
+		cluster:   cluster.NewRegistry(),
+		router:    cluster.NewRouter(),
+		webhooks:  events.NewBus(),
+		audit:     audit.NewLogger(500),
 		mux:    http.NewServeMux(),
 	}
 	s.routes()
@@ -88,12 +95,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Sticky reverse-proxy for sandboxes hosted on remote cluster workers.
+	if strings.HasPrefix(r.URL.Path, "/v1/sandboxes/") {
+		rest := strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/")
+		sbID, _, _ := strings.Cut(rest, "/")
+		if sbID != "" {
+			if workerAddr, ok := s.router.Lookup(sbID); ok {
+				cluster.ProxyRequest(w, r, workerAddr)
+				return
+			}
+		}
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
 func (s *Server) routes() {
 	s.mux.Handle("GET /", ui.Handler())
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
+	s.mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /v1/proxy/ca.crt", s.handleProxyCA)
 	s.mux.HandleFunc("GET /v1/specs", s.handleListSpecs)
@@ -105,6 +124,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/stats", s.handleSandboxStats)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/pause", s.handlePauseSandbox)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/unpause", s.handleUnpauseSandbox)
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDestroySandbox)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExec)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/exec/stream", s.handleExecStream)
@@ -123,6 +144,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
 	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
+	s.mux.HandleFunc("POST /v1/templates", s.handleSaveTemplate)
+	s.mux.HandleFunc("GET /v1/templates", s.handleListTemplates)
+	s.mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
+	s.mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
+	s.mux.HandleFunc("DELETE /v1/webhooks/{id}", s.handleDeleteWebhook)
 	s.mux.HandleFunc("POST /v1/cluster/workers", s.handleRegisterWorker)
 	s.mux.HandleFunc("GET /v1/cluster/workers", s.handleListWorkers)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
@@ -248,7 +274,15 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
+	if cfg.Template != "" {
+		if tErr := s.templates.Apply(r.Context(), sb.ID, cfg.Template); tErr != nil {
+			_ = s.mgr.Destroy(r.Context(), sb.ID)
+			writeMappedError(w, tErr)
+			return
+		}
+	}
 	s.audit.Record(audit.Event{Action: "sandbox.create", SandboxID: sb.ID, Detail: sb.Profile, Status: "ok", DurationMS: time.Since(start).Milliseconds()})
+	s.webhooks.Emit("sandbox.created", sb.ID, map[string]string{"profile": sb.Profile})
 	writeJSON(w, http.StatusCreated, sb)
 }
 
@@ -333,7 +367,96 @@ func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record(audit.Event{Action: "sandbox.destroy", SandboxID: id, Status: "ok"})
+	s.webhooks.Emit("sandbox.destroyed", id, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "destroyed", "id": id})
+}
+
+func (s *Server) handlePauseSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, err := s.mgr.Get(r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	pauser, ok := s.mgr.Driver().(sandbox.Pauser)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, errors.New("driver does not support pause"))
+		return
+	}
+	if err := pauser.Pause(r.Context(), sb); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "paused", "id": sb.ID})
+}
+
+func (s *Server) handleUnpauseSandbox(w http.ResponseWriter, r *http.Request) {
+	sb, err := s.mgr.Get(r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	pauser, ok := s.mgr.Driver().(sandbox.Pauser)
+	if !ok {
+		writeError(w, http.StatusNotImplemented, errors.New("driver does not support unpause"))
+		return
+	}
+	if err := pauser.Unpause(r.Context(), sb); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "running", "id": sb.ID})
+}
+
+func (s *Server) handleSaveTemplate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SandboxID string `json:"sandbox_id"`
+		Name      string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	tpl, err := s.templates.Save(r.Context(), body.SandboxID, body.Name)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, tpl)
+}
+
+func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"templates": s.templates.List()})
+}
+
+func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL    string   `json:"url"`
+		Secret string   `json:"secret,omitempty"`
+		Events []string `json:"events,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.URL) == "" {
+		writeError(w, http.StatusBadRequest, errors.New("url is required"))
+		return
+	}
+	sub := s.webhooks.Subscribe(body.URL, body.Secret, body.Events)
+	writeJSON(w, http.StatusCreated, sub)
+}
+
+func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"webhooks": s.webhooks.List()})
+}
+
+func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.webhooks.Unsubscribe(id) {
+		writeError(w, http.StatusNotFound, errors.New("webhook not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
 }
 
 type execAPIRequest struct {
@@ -715,7 +838,7 @@ func (s *Server) handleRunCode(w http.ResponseWriter, r *http.Request) {
 
 func writeMappedError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound):
+	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound), errors.Is(err, snapshot.ErrTemplateNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, sandbox.ErrInvalidRequest), errors.Is(err, sandbox.ErrUnsafePath):
 		writeError(w, http.StatusBadRequest, err)

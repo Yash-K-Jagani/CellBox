@@ -25,8 +25,22 @@ export interface KernelResult {
 export interface CreateSandboxOptions {
   spec?: string;
   profile?: string;
+  template?: string;
   network_mode?: string;
   workspace_host_path?: string;
+}
+
+export interface EvalSuite {
+  name: string;
+  spec?: string;
+  concurrency?: number;
+  tasks: Array<{
+    name: string;
+    files?: Record<string, string>;
+    run_cmd?: string;
+    check_cmd: string;
+    timeout_sec?: number;
+  }>;
 }
 
 export class CellBoxError extends Error {
@@ -80,6 +94,38 @@ export class SandboxSession {
     return this.client.request("POST", `/v1/sandboxes/${this.id}/snapshots/${snapshotId}/restore`, {});
   }
 
+  fork(count = 1): Promise<{ forks: SandboxInfo[] }> {
+    return this.client.request("POST", `/v1/sandboxes/${this.id}/fork`, { count });
+  }
+
+  gitStatus(): Promise<ExecResult> {
+    return this.client.request("GET", `/v1/sandboxes/${this.id}/git/status`);
+  }
+
+  gitDiff(): Promise<ExecResult> {
+    return this.client.request("GET", `/v1/sandboxes/${this.id}/git/diff`);
+  }
+
+  gitApply(patch: string): Promise<ExecResult> {
+    return this.client.request("POST", `/v1/sandboxes/${this.id}/git/apply`, { patch });
+  }
+
+  gitClone(url: string, branch?: string, dest?: string): Promise<ExecResult> {
+    return this.client.request("POST", `/v1/sandboxes/${this.id}/git/clone`, { url, branch, dest });
+  }
+
+  stats(): Promise<{ sandbox_id: string; driver: string; status: string; memory_bytes: number; cpu_percent: number; pids: number }> {
+    return this.client.request("GET", `/v1/sandboxes/${this.id}/stats`);
+  }
+
+  pause(): Promise<{ status: string }> {
+    return this.client.request("POST", `/v1/sandboxes/${this.id}/pause`, {});
+  }
+
+  unpause(): Promise<{ status: string }> {
+    return this.client.request("POST", `/v1/sandboxes/${this.id}/unpause`, {});
+  }
+
   destroy(): Promise<{ status: string }> {
     return this.client.destroySandbox(this.id);
   }
@@ -99,6 +145,10 @@ export class CellBoxClient {
 
   runCode(language: "python" | "javascript" | "bash" | "sh", code: string, sandboxId?: string): Promise<ExecResult> {
     return this.request("POST", "/v1/code/run", { language, code, sandbox_id: sandboxId });
+  }
+
+  runEval(suite: EvalSuite): Promise<{ suite_name: string; total: number; passed: number; failed: number }> {
+    return this.request("POST", "/v1/eval", suite);
   }
 
   destroySandbox(id: string): Promise<{ status: string }> {

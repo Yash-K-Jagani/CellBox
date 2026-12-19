@@ -54,3 +54,27 @@ func (r *Registry) List(maxAge time.Duration) []WorkerNode {
 	}
 	return out
 }
+
+// LeastLoaded returns the live worker with the lowest utilization ratio (ActiveCount / MaxSandboxes).
+func (r *Registry) LeastLoaded(maxAge time.Duration) (WorkerNode, bool) {
+	live := r.List(maxAge)
+	if len(live) == 0 {
+		return WorkerNode{}, false
+	}
+	best := live[0]
+	bestScore := utilization(best)
+	for _, w := range live[1:] {
+		if sc := utilization(w); sc < bestScore {
+			best = w
+			bestScore = sc
+		}
+	}
+	return best, true
+}
+
+func utilization(w WorkerNode) float64 {
+	if w.MaxSandboxes <= 0 {
+		return float64(w.ActiveCount)
+	}
+	return float64(w.ActiveCount) / float64(w.MaxSandboxes)
+}
