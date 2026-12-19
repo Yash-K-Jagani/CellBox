@@ -241,7 +241,7 @@ func (m *Manager) ExecStream(ctx context.Context, id string, req ExecRequest, st
 
 // ReadFile reads a file from the sandbox.
 func (m *Manager) ReadFile(ctx context.Context, id, path string) ([]byte, error) {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func (m *Manager) ReadFile(ctx context.Context, id, path string) ([]byte, error)
 
 // WriteFile writes a file into the sandbox.
 func (m *Manager) WriteFile(ctx context.Context, id, path string, data []byte, mode uint32) error {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -275,7 +275,7 @@ func (m *Manager) WriteFile(ctx context.Context, id, path string, data []byte, m
 
 // WriteFiles writes multiple files into /workspace in a single tar import.
 func (m *Manager) WriteFiles(ctx context.Context, id string, files map[string][]byte) error {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -322,7 +322,7 @@ func (m *Manager) WriteFiles(ctx context.Context, id string, files map[string][]
 
 // ListDir lists directory entries inside the sandbox.
 func (m *Manager) ListDir(ctx context.Context, id, path string) ([]FileEntry, error) {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +338,7 @@ func (m *Manager) ListDir(ctx context.Context, id, path string) ([]FileEntry, er
 
 // ExportTar exports a directory or file from the sandbox as a tar stream.
 func (m *Manager) ExportTar(ctx context.Context, id, path string) (io.ReadCloser, error) {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +350,7 @@ func (m *Manager) ExportTar(ctx context.Context, id, path string) (io.ReadCloser
 
 // ImportTar imports a tar stream into a directory inside the sandbox.
 func (m *Manager) ImportTar(ctx context.Context, id, path string, r io.Reader) error {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return err
 	}

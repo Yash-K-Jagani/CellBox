@@ -402,6 +402,7 @@ func (s *Server) handleEval(w http.ResponseWriter, r *http.Request) {
 	}
 	rep := s.eval.Run(r.Context(), suite)
 	s.audit.Record(audit.Event{Action: "eval.run", Detail: fmt.Sprintf("%s %d/%d", suite.Name, rep.Passed, rep.Total), Status: "ok", DurationMS: rep.DurationMS})
+	s.webhooks.Emit("eval.completed", "", rep)
 	writeJSON(w, http.StatusOK, rep)
 }
 
@@ -593,6 +594,9 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	res, err := s.mgr.Exec(r.Context(), id, execReq)
 	if err != nil {
+		if errors.Is(err, policy.ErrPolicyDenied) {
+			s.webhooks.Emit("policy.denied", id, map[string]string{"error": err.Error()})
+		}
 		s.audit.Record(audit.Event{Action: "sandbox.exec", SandboxID: id, Detail: err.Error(), Status: "error"})
 		writeMappedError(w, err)
 		return

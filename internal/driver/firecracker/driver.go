@@ -1,11 +1,14 @@
 package firecracker
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +27,7 @@ type Config struct {
 	KernelPath     string
 	RootfsPath     string
 	StateDir       string
+	GuestURL       string // Optional cellbox-guest HTTP endpoint (e.g. http://127.0.0.1:19900)
 }
 
 // VMConfig represents the JSON configuration passed to `firecracker --config-file`.
@@ -165,19 +169,112 @@ func (d *Driver) Create(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbo
 }
 
 func (d *Driver) Exec(ctx context.Context, sb *sandbox.Sandbox, req sandbox.ExecRequest) (*sandbox.ExecResult, error) {
-	return nil, fmt.Errorf("firecracker guest agent exec requires vsock guest-agent inside rootfs")
+	if d.cfg.GuestURL == "" {
+		return nil, fmt.Errorf("firecracker guest agent exec requires GuestURL (cellbox-guest)")
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"cmd":         req.Cmd,
+		"shell":       req.Shell,
+		"work_dir":    req.WorkDir,
+		"timeout_sec": req.Timeout.Seconds(),
+	})
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, d.cfg.GuestURL+"/exec", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("guest exec: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("guest exec status %d: %s", resp.StatusCode, string(b))
+	}
+	var out struct {
+		ExitCode   int    `json:"exit_code"`
+		Stdout     string `json:"stdout"`
+		Stderr     string `json:"stderr"`
+		DurationMS int64  `json:"duration_ms"`
+		TimedOut   bool   `json:"timed_out"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &sandbox.ExecResult{
+		ExitCode: out.ExitCode,
+		Stdout:   out.Stdout,
+		Stderr:   out.Stderr,
+		Duration: time.Duration(out.DurationMS) * time.Millisecond,
+		TimedOut: out.TimedOut,
+	}, nil
 }
 
 func (d *Driver) ExecStream(ctx context.Context, sb *sandbox.Sandbox, req sandbox.ExecRequest, stdout, stderr io.Writer) (int, error) {
-	return -1, fmt.Errorf("firecracker guest agent exec requires vsock guest-agent inside rootfs")
+	res, err := d.Exec(ctx, sb, req)
+	if err != nil {
+		return -1, err
+	}
+	if stdout != nil && res.Stdout != "" {
+		_, _ = io.WriteString(stdout, res.Stdout)
+	}
+	if stderr != nil && res.Stderr != "" {
+		_, _ = io.WriteString(stderr, res.Stderr)
+	}
+	return res.ExitCode, nil
 }
 
 func (d *Driver) ReadFile(ctx context.Context, sb *sandbox.Sandbox, path string) ([]byte, error) {
-	return nil, fmt.Errorf("firecracker ReadFile requires vsock guest-agent")
+	if d.cfg.GuestURL == "" {
+		return nil, fmt.Errorf("firecracker ReadFile requires GuestURL (cellbox-guest)")
+	}
+	payload, _ := json.Marshal(map[string]string{"path": path})
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, d.cfg.GuestURL+"/file/read", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("guest read failed: status %d", resp.StatusCode)
+	}
+	var out struct {
+		ContentB64 string `json:"content_b64"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(out.ContentB64)
 }
 
 func (d *Driver) WriteFile(ctx context.Context, sb *sandbox.Sandbox, path string, data []byte, mode uint32) error {
-	return fmt.Errorf("firecracker WriteFile requires vsock guest-agent")
+	if d.cfg.GuestURL == "" {
+		return fmt.Errorf("firecracker WriteFile requires GuestURL (cellbox-guest)")
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"path":        path,
+		"content_b64": base64.StdEncoding.EncodeToString(data),
+		"mode":        mode,
+	})
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, d.cfg.GuestURL+"/file/write", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("guest write failed: status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func (d *Driver) ListDir(ctx context.Context, sb *sandbox.Sandbox, path string) ([]sandbox.FileEntry, error) {

@@ -123,9 +123,17 @@
     .tab.active { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
     .list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow: auto; }
     .muted { color: var(--muted); font-size: 12px; }
+    #toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 999;
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--accent);
+      padding: 10px 16px; border-radius: 10px; font-size: 13px; display: none;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+    #toast.err { border-color: var(--red); color: #fecaca; }
   </style>
 </head>
 <body>
+  <div id="toast"></div>
   <header>
     <div class="brand">
       <span>CellBox Studio</span>
@@ -266,6 +274,15 @@
 
   <script>
     let activeId = "";
+    let toastTimer = null;
+    function toast(msg, isErr = false) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.className = isErr ? "err" : "";
+      el.style.display = "block";
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.display = "none"; }, 3000);
+    }
     function headers() {
       const h = { "Content-Type": "application/json" };
       const k = document.getElementById("api-key").value.trim();
@@ -275,7 +292,11 @@
     async function api(path, opts = {}) {
       const res = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (!res.ok) {
+        const msg = data.error || res.statusText;
+        toast(msg, true);
+        throw new Error(msg);
+      }
       return data;
     }
     function setTab(name, btn) {
@@ -315,20 +336,20 @@
         `Telemetry (${st.sandbox_id}): driver=${st.driver} status=${st.status} mem=${st.memory_bytes} B cpu=${(st.cpu_percent || 0).toFixed(1)}% pids=${st.pids || 0}`;
     }
     async function saveTemplate() {
-      if (!activeId) return alert("Select a sandbox first.");
+      if (!activeId) return toast("Select a sandbox first.", true);
       const name = document.getElementById("tpl-name").value.trim();
-      if (!name) return alert("Enter a template name.");
+      if (!name) return toast("Enter a template name.", true);
       await api("/v1/templates", { method: "POST", body: JSON.stringify({ sandbox_id: activeId, name }) });
       await loadControlTab();
     }
     async function updatePolicy() {
       const pol = JSON.parse(document.getElementById("policy-json").value);
       await api("/v1/policy", { method: "PUT", body: JSON.stringify(pol) });
-      alert("Policy updated!");
+      toast("Policy updated!");
     }
     let ttyWS = null;
     function connectTTY() {
-      if (!activeId) return alert("Create or select a sandbox first.");
+      if (!activeId) return toast("Create or select a sandbox first.", true);
       if (ttyWS) ttyWS.close();
       const out = document.getElementById("tty-out");
       out.textContent = "";
@@ -339,7 +360,7 @@
     }
     function sendTTY() {
       const inp = document.getElementById("tty-in");
-      if (!ttyWS || ttyWS.readyState !== 1) return alert("Connect WS TTY first.");
+      if (!ttyWS || ttyWS.readyState !== 1) return toast("Connect WS TTY first.", true);
       ttyWS.send(inp.value);
       document.getElementById("tty-out").textContent += inp.value + "\n";
       inp.value = "";
@@ -382,7 +403,7 @@
       await refreshAll();
     }
     async function forkSandbox() {
-      if (!activeId) return alert("Select a sandbox to fork.");
+      if (!activeId) return toast("Select a sandbox to fork.", true);
       const data = await api(`/v1/sandboxes/${activeId}/fork`, { method: "POST", body: JSON.stringify({ count: 1 }) });
       if (data.forks && data.forks.length > 0) activeId = data.forks[0].id;
       await refreshAll();
@@ -393,7 +414,7 @@
       await refreshAll();
     }
     async function runShellStream() {
-      if (!activeId) return alert("Create or select a sandbox first.");
+      if (!activeId) return toast("Create or select a sandbox first.", true);
       const out = document.getElementById("shell-out");
       out.textContent = "";
       const shell = document.getElementById("shell-cmd").value;
@@ -427,7 +448,7 @@
       const code = document.getElementById("code-src").value;
       const useKernel = document.getElementById("code-kernel").checked;
       if (useKernel) {
-        if (!activeId) return alert("Create or select a sandbox first for stateful kernel mode.");
+        if (!activeId) return toast("Create or select a sandbox first for stateful kernel mode.", true);
         const res = await api(`/v1/sandboxes/${activeId}/kernel/exec`, {
           method: "POST",
           body: JSON.stringify({ language: lang, code })
@@ -458,7 +479,7 @@
       if (!activeId) return;
       const path = document.getElementById("edit-path").value.trim();
       const content = document.getElementById("edit-content").value;
-      if (!path) return alert("Enter a file path.");
+      if (!path) return toast("Enter a file path.", true);
       await api(`/v1/sandboxes/${activeId}/files`, { method: "POST", body: JSON.stringify({ path, content }) });
       await listFiles();
     }
@@ -492,7 +513,7 @@
     }
     async function restoreSnapshot(snapId) {
       await api(`/v1/sandboxes/${activeId}/snapshots/${snapId}/restore`, { method: "POST" });
-      alert("Snapshot restored!");
+      toast("Snapshot restored!");
     }
     async function loadAudit() {
       const data = await api("/v1/audit");

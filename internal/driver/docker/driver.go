@@ -65,14 +65,7 @@ func (d *Driver) resolveImage(cfg sandbox.SandboxConfig) string {
 	if cfg.Image != "" {
 		return cfg.Image
 	}
-	switch cfg.Profile {
-	case sandbox.ProfilePython:
-		return d.defaultImage
-	case sandbox.ProfileNode:
-		return d.defaultImage
-	default:
-		return d.defaultImage
-	}
+	return d.defaultImage
 }
 
 func (d *Driver) Create(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbox.Sandbox, error) {
