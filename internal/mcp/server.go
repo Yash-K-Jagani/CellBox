@@ -415,6 +415,31 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return res, false
 
+	case "sandbox_clone_repo":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			URL       string `json:"url"`
+			Branch    string `json:"branch"`
+			Dest      string `json:"dest"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		cmd := []string{"git", "clone", "--depth", "1"}
+		if args.Branch != "" {
+			cmd = append(cmd, "--branch", args.Branch)
+		}
+		dest := args.Dest
+		if dest == "" {
+			dest = "."
+		}
+		cmd = append(cmd, args.URL, dest)
+		res, err := s.mgr.Exec(ctx, args.SandboxID, sandbox.ExecRequest{Cmd: cmd, Timeout: 2 * time.Minute})
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
 	case "sandbox_destroy":
 		var args struct {
 			SandboxID string `json:"sandbox_id"`
@@ -615,6 +640,20 @@ func toolDefinitions() []toolDef {
 				"properties": map[string]any{
 					"sandbox_id": map[string]any{"type": "string"},
 					"patch":      map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_clone_repo",
+			Description: "Shallow-clone a git repository into /workspace.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "url"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"url":        map[string]any{"type": "string"},
+					"branch":     map[string]any{"type": "string"},
+					"dest":       map[string]any{"type": "string"},
 				},
 			},
 		},

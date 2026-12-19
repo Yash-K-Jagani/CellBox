@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
+
+	"cellbox/internal/policy"
 )
 
 var (
@@ -31,15 +34,32 @@ type Manager struct {
 	mu           sync.RWMutex
 	sandboxes    map[string]*Sandbox
 	maxSandboxes int
+	policy       *policy.Engine
 }
 
 // NewManager creates a Manager backed by the given Driver.
 func NewManager(driver Driver) *Manager {
+	eng, _ := policy.NewEngine(policy.DefaultPolicy())
 	return &Manager{
 		driver:       driver,
 		sandboxes:    make(map[string]*Sandbox),
 		maxSandboxes: DefaultMaxSandboxes,
+		policy:       eng,
 	}
+}
+
+// SetPolicy attaches a policy Engine to the Manager.
+func (m *Manager) SetPolicy(e *policy.Engine) {
+	m.mu.Lock()
+	m.policy = e
+	m.mu.Unlock()
+}
+
+// Policy returns the active policy Engine.
+func (m *Manager) Policy() *policy.Engine {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.policy
 }
 
 // SetMaxSandboxes sets the maximum number of concurrent sandboxes (0 = unlimited).
@@ -149,7 +169,23 @@ func (m *Manager) Exec(ctx context.Context, id string, req ExecRequest) (*ExecRe
 	if req.Timeout <= 0 {
 		req.Timeout = DefaultExecTimeout
 	}
-	return m.driver.Exec(ctx, sb, req)
+	if eng := m.Policy(); eng != nil {
+		cmdStr := req.Shell
+		if cmdStr == "" {
+			cmdStr = strings.Join(req.Cmd, " ")
+		}
+		if err := eng.CheckExec(id, cmdStr); err != nil {
+			return nil, err
+		}
+	}
+	res, err := m.driver.Exec(ctx, sb, req)
+	if res != nil {
+		if eng := m.Policy(); eng != nil {
+			res.Stdout = eng.TruncateOutput(res.Stdout)
+			res.Stderr = eng.TruncateOutput(res.Stderr)
+		}
+	}
+	return res, err
 }
 
 // ExecStream runs a command and streams stdout/stderr to the provided writers.
@@ -166,6 +202,15 @@ func (m *Manager) ExecStream(ctx context.Context, id string, req ExecRequest, st
 	}
 	if req.Timeout <= 0 {
 		req.Timeout = DefaultExecTimeout
+	}
+	if eng := m.Policy(); eng != nil {
+		cmdStr := req.Shell
+		if cmdStr == "" {
+			cmdStr = strings.Join(req.Cmd, " ")
+		}
+		if err := eng.CheckExec(id, cmdStr); err != nil {
+			return -1, err
+		}
 	}
 	return m.driver.ExecStream(ctx, sb, req, stdout, stderr)
 }
@@ -193,6 +238,11 @@ func (m *Manager) WriteFile(ctx context.Context, id, path string, data []byte, m
 	if err != nil {
 		return err
 	}
+	if eng := m.Policy(); eng != nil {
+		if err := eng.CheckWrite(cleanPath); err != nil {
+			return err
+		}
+	}
 	if mode == 0 {
 		mode = 0o644
 	}
@@ -216,6 +266,11 @@ func (m *Manager) WriteFiles(ctx context.Context, id string, files map[string][]
 		cleanPath, err := CleanWorkspacePath(rawPath)
 		if err != nil {
 			return err
+		}
+		if eng := m.Policy(); eng != nil {
+			if err := eng.CheckWrite(cleanPath); err != nil {
+				return err
+			}
 		}
 		rel := cleanPath
 		if cleanPath == DefaultWorkspaceDir {

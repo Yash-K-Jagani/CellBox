@@ -322,3 +322,26 @@ func (d *Driver) ClearWorkspace(ctx context.Context, sb *sandbox.Sandbox) error 
 	}
 	return nil
 }
+
+// Stats returns workspace disk usage as basic telemetry for local sandboxes.
+func (d *Driver) Stats(ctx context.Context, sb *sandbox.Sandbox) (*sandbox.SandboxStats, error) {
+	d.mu.RLock()
+	dir := d.dirs[sb.ID]
+	d.mu.RUnlock()
+	if dir == "" {
+		return nil, fmt.Errorf("%w: %s", sandbox.ErrSandboxNotFound, sb.ID)
+	}
+	var totalBytes uint64
+	_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && info.Mode().IsRegular() {
+			totalBytes += uint64(info.Size())
+		}
+		return nil
+	})
+	return &sandbox.SandboxStats{
+		SandboxID:   sb.ID,
+		Driver:      d.Name(),
+		Status:      sb.Status,
+		MemoryBytes: totalBytes,
+	}, nil
+}

@@ -1,0 +1,209 @@
+package api
+
+import (
+	"bufio"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+
+	"cellbox/internal/sandbox"
+)
+
+const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+type wsConn struct {
+	conn net.Conn
+	br   *bufio.Reader
+	mu   sync.Mutex
+}
+
+func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (*wsConn, error) {
+	key := r.Header.Get("Sec-WebSocket-Key")
+	if key == "" {
+		http.Error(w, "missing Sec-WebSocket-Key", http.StatusBadRequest)
+		return nil, io.ErrUnexpectedEOF
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack not supported", http.StatusInternalServerError)
+		return nil, io.ErrUnexpectedEOF
+	}
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return nil, err
+	}
+
+	h := sha1.Sum([]byte(key + wsGUID))
+	accept := base64.StdEncoding.EncodeToString(h[:])
+	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+	if _, err := conn.Write([]byte(resp)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &wsConn{conn: conn, br: rw.Reader}, nil
+}
+
+func (wc *wsConn) Close() error {
+	return wc.conn.Close()
+}
+
+func (wc *wsConn) WriteText(msg string) error {
+	wc.mu.Lock()
+	defer wc.mu.Unlock()
+
+	payload := []byte(msg)
+	var hdr []byte
+	n := len(payload)
+	switch {
+	case n <= 125:
+		hdr = []byte{0x81, byte(n)}
+	case n <= 65535:
+		hdr = make([]byte, 4)
+		hdr[0], hdr[1] = 0x81, 126
+		binary.BigEndian.PutUint16(hdr[2:], uint16(n))
+	default:
+		hdr = make([]byte, 10)
+		hdr[0], hdr[1] = 0x81, 127
+		binary.BigEndian.PutUint64(hdr[2:], uint64(n))
+	}
+	if _, err := wc.conn.Write(hdr); err != nil {
+		return err
+	}
+	_, err := wc.conn.Write(payload)
+	return err
+}
+
+func (wc *wsConn) ReadText() (string, error) {
+	for {
+		b0, err := wc.br.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		b1, err := wc.br.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		opcode := b0 & 0x0F
+		masked := (b1 & 0x80) != 0
+		length := uint64(b1 & 0x7F)
+		if length == 126 {
+			var ext [2]byte
+			if _, err := io.ReadFull(wc.br, ext[:]); err != nil {
+				return "", err
+			}
+			length = uint64(binary.BigEndian.Uint16(ext[:]))
+		} else if length == 127 {
+			var ext [8]byte
+			if _, err := io.ReadFull(wc.br, ext[:]); err != nil {
+				return "", err
+			}
+			length = binary.BigEndian.Uint64(ext[:])
+		}
+		var mask [4]byte
+		if masked {
+			if _, err := io.ReadFull(wc.br, mask[:]); err != nil {
+				return "", err
+			}
+		}
+		payload := make([]byte, length)
+		if _, err := io.ReadFull(wc.br, payload); err != nil {
+			return "", err
+		}
+		if masked {
+			for i := range payload {
+				payload[i] ^= mask[i%4]
+			}
+		}
+		if opcode == 0x8 { // Close frame
+			return "", io.EOF
+		}
+		if opcode == 0x9 { // Ping -> Pong
+			continue
+		}
+		if opcode == 0x1 || opcode == 0x2 {
+			return string(payload), nil
+		}
+	}
+}
+
+type wsWriter struct {
+	wc *wsConn
+}
+
+func (w *wsWriter) Write(p []byte) (int, error) {
+	if err := w.wc.WriteText(string(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (s *Server) handleTTY(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.mgr.Get(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	wc, err := upgradeWebSocket(w, r)
+	if err != nil {
+		return
+	}
+	defer wc.Close()
+
+	_ = wc.WriteText("CellBox interactive shell connected (" + id + "). Type commands and press Enter.\n$ ")
+	outW := &wsWriter{wc: wc}
+	for {
+		line, err := wc.ReadText()
+		if err != nil {
+			return
+		}
+		cmd := strings.TrimSpace(line)
+		if cmd == "" {
+			_ = wc.WriteText("$ ")
+			continue
+		}
+		if cmd == "exit" {
+			_ = wc.WriteText("bye\n")
+			return
+		}
+		code, execErr := s.mgr.ExecStream(r.Context(), id, sandbox.ExecRequest{Shell: cmd}, outW, outW)
+		if execErr != nil {
+			_ = wc.WriteText("[error] " + execErr.Error() + "\n$ ")
+			continue
+		}
+		if code != 0 {
+			_ = wc.WriteText("[exit " + itoa(code) + "]\n$ ")
+		} else {
+			_ = wc.WriteText("$ ")
+		}
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}

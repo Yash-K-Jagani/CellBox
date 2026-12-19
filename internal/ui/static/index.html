@@ -167,6 +167,7 @@
       <div class="card">
         <div class="tabs">
           <button class="tab active" onclick="setTab('shell', this)">Shell (SSE Stream)</button>
+          <button class="tab" onclick="setTab('tty', this)">Interactive TTY (WS)</button>
           <button class="tab" onclick="setTab('code', this)">Code Interpreter</button>
           <button class="tab" onclick="setTab('files', this)">Workspace Files</button>
           <button class="tab" onclick="setTab('audit', this)">Audit Log</button>
@@ -178,6 +179,15 @@
             <button onclick="runShellStream()">Run Stream</button>
           </div>
           <pre class="terminal" id="shell-out" style="margin-top:10px;"></pre>
+        </div>
+
+        <div id="tab-tty" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <button onclick="connectTTY()">Connect WS TTY</button>
+            <input id="tty-in" class="mono" placeholder="Type command and press Enter..." onkeydown="if(event.key==='Enter')sendTTY()" />
+            <button class="secondary" onclick="sendTTY()">Send</button>
+          </div>
+          <pre class="terminal" id="tty-out"></pre>
         </div>
 
         <div id="tab-code" style="display:none;">
@@ -235,13 +245,31 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","code","files","audit"].forEach(t => {
+      ["shell","tty","code","files","audit"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       if (name === "files") listFiles();
       if (name === "audit") loadAudit();
+    }
+    let ttyWS = null;
+    function connectTTY() {
+      if (!activeId) return alert("Create or select a sandbox first.");
+      if (ttyWS) ttyWS.close();
+      const out = document.getElementById("tty-out");
+      out.textContent = "";
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ttyWS = new WebSocket(`${proto}//${location.host}/v1/sandboxes/${activeId}/tty`);
+      ttyWS.onmessage = (e) => { out.textContent += e.data; out.scrollTop = out.scrollHeight; };
+      ttyWS.onclose = () => { out.textContent += "\n[disconnected]\n"; };
+    }
+    function sendTTY() {
+      const inp = document.getElementById("tty-in");
+      if (!ttyWS || ttyWS.readyState !== 1) return alert("Connect WS TTY first.");
+      ttyWS.send(inp.value);
+      document.getElementById("tty-out").textContent += inp.value + "\n";
+      inp.value = "";
     }
     async function loadSpecs() {
       const data = await api("/v1/specs");

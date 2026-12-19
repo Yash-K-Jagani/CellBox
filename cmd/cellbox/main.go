@@ -1,20 +1,25 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"cellbox/internal/api"
 	"cellbox/internal/audit"
+	"cellbox/internal/cluster"
 	"cellbox/internal/driver/docker"
 	"cellbox/internal/driver/local"
+	"cellbox/internal/eval"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/mcp"
 	"cellbox/internal/pool"
@@ -24,7 +29,7 @@ import (
 	"cellbox/internal/store"
 )
 
-const version = "0.2.0"
+const version = "0.5.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -52,6 +57,12 @@ func main() {
 		cmdDaemon(ctx, os.Args[2:])
 	case "mcp":
 		cmdMCP(ctx, os.Args[2:])
+	case "eval":
+		cmdEval(ctx, os.Args[2:])
+	case "sync":
+		cmdSync(ctx, os.Args[2:])
+	case "worker":
+		cmdWorker(ctx, os.Args[2:])
 	default:
 		printUsage()
 		os.Exit(1)
@@ -70,8 +81,11 @@ Commands:
   specs      List built-in sandbox spec presets
   run        Create an ephemeral sandbox, run a command, and destroy it
   code       Run a Python, JavaScript, or Bash snippet in a sandbox
-  daemon     Start the CellBox Web UI, HTTP/SSE API, warm pool, and egress proxy
+  daemon     Start the CellBox Web UI, HTTP/SSE/WS API, warm pool, and egress proxy
   mcp        Start the CellBox MCP server over stdio
+  eval       Run a JSON eval suite across parallel sandboxes
+  sync       Continuously sync a local directory to a running sandbox /workspace
+  worker     Run a worker node that registers with a CellBox control-plane daemon
   version    Print CellBox version
 `, version)
 }
@@ -403,4 +417,146 @@ func cmdMCP(ctx context.Context, args []string) {
 		fmt.Fprintf(os.Stderr, "mcp server error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func cmdEval(ctx context.Context, args []string) {
+	fs := flag.NewFlagSet("eval", flag.ExitOnError)
+	driverName := fs.String("driver", "docker", "Sandbox driver (docker|local)")
+	file := fs.String("file", "", "Path to eval suite JSON file")
+	_ = fs.Parse(args)
+
+	if *file == "" {
+		fmt.Fprintln(os.Stderr, "error: --file is required")
+		os.Exit(1)
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read suite: %v\n", err)
+		os.Exit(1)
+	}
+	var suite eval.Suite
+	if err := json.Unmarshal(raw, &suite); err != nil {
+		fmt.Fprintf(os.Stderr, "parse suite: %v\n", err)
+		os.Exit(1)
+	}
+
+	drv, closeDrv, err := newDriver(*driverName, "")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	defer closeDrv()
+
+	mgr := sandbox.NewManager(drv)
+	rep := eval.NewRunner(mgr).Run(ctx, suite)
+	out, _ := json.MarshalIndent(rep, "", "  ")
+	fmt.Println(string(out))
+	if rep.Failed > 0 {
+		os.Exit(1)
+	}
+}
+
+func cmdSync(ctx context.Context, args []string) {
+	fs := flag.NewFlagSet("sync", flag.ExitOnError)
+	addr := fs.String("addr", "http://127.0.0.1:8080", "CellBox daemon URL")
+	apiKey := fs.String("api-key", "", "Optional Bearer API key")
+	interval := fs.Duration("interval", 1*time.Second, "Poll interval")
+	_ = fs.Parse(args)
+
+	rest := fs.Args()
+	if len(rest) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: cellbox sync [--addr URL] <local-dir> <sandbox-id>")
+		os.Exit(1)
+	}
+	localDir, sbID := rest[0], rest[1]
+	seen := make(map[string]time.Time)
+	client := &http.Client{Timeout: 15 * time.Second}
+
+	syncOnce := func() {
+		changed := make(map[string]string)
+		_ = filepath.Walk(localDir, func(p string, info os.FileInfo, err error) error {
+			if err != nil || info == nil || info.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(localDir, p)
+			if err != nil {
+				return nil
+			}
+			rel = filepath.ToSlash(rel)
+			if strings.HasPrefix(rel, ".git/") || strings.HasPrefix(rel, "node_modules/") {
+				return nil
+			}
+			if prev, ok := seen[rel]; !ok || info.ModTime().After(prev) {
+				if data, rErr := os.ReadFile(p); rErr == nil {
+					changed[rel] = string(data)
+					seen[rel] = info.ModTime()
+				}
+			}
+			return nil
+		})
+		if len(changed) == 0 {
+			return
+		}
+		body, _ := json.Marshal(map[string]any{"files": changed})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*addr, "/")+"/v1/sandboxes/"+sbID+"/files/batch", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if *apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+*apiKey)
+		}
+		if resp, err := client.Do(req); err == nil {
+			_ = resp.Body.Close()
+			fmt.Printf("synced %d file(s) -> %s\n", len(changed), sbID)
+		}
+	}
+
+	syncOnce()
+	ticker := time.NewTicker(*interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			syncOnce()
+		}
+	}
+}
+
+func cmdWorker(ctx context.Context, args []string) {
+	fs := flag.NewFlagSet("worker", flag.ExitOnError)
+	id := fs.String("id", fmt.Sprintf("worker-%d", time.Now().Unix()%10000), "Worker ID")
+	master := fs.String("master", "http://127.0.0.1:8080", "Control plane daemon URL")
+	addr := fs.String("addr", "127.0.0.1:8090", "Worker HTTP listen address")
+	driverName := fs.String("driver", "docker", "Sandbox driver (docker|local)")
+	_ = fs.Parse(args)
+
+	reg := func() {
+		payload, _ := json.Marshal(cluster.WorkerNode{
+			ID:           *id,
+			Addr:         "http://" + *addr,
+			Driver:       *driverName,
+			MaxSandboxes: 32,
+		})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*master, "/")+"/v1/cluster/workers", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		if resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+
+	reg()
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				reg()
+			}
+		}
+	}()
+
+	cmdDaemon(ctx, []string{"--driver", *driverName, "--addr", *addr})
 }

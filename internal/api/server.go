@@ -12,8 +12,11 @@ import (
 	"time"
 
 	"cellbox/internal/audit"
+	"cellbox/internal/cluster"
+	"cellbox/internal/eval"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/kernel"
+	"cellbox/internal/policy"
 	"cellbox/internal/pool"
 	"cellbox/internal/proxy"
 	"cellbox/internal/sandbox"
@@ -26,9 +29,11 @@ type Server struct {
 	mgr    *sandbox.Manager
 	pool   *pool.Pool
 	runner *interpreter.Runner
-	snaps  *snapshot.Manager
-	kernel *kernel.Manager
-	audit  *audit.Logger
+	snaps   *snapshot.Manager
+	kernel  *kernel.Manager
+	eval    *eval.Runner
+	cluster *cluster.Registry
+	audit   *audit.Logger
 	proxy  *proxy.AllowlistProxy
 	mcp    http.Handler
 	apiKey string
@@ -41,9 +46,11 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		mgr:    mgr,
 		pool:   p,
 		runner: runner,
-		snaps:  snaps,
-		kernel: kernel.NewManager(mgr),
-		audit:  audit.NewLogger(500),
+		snaps:   snaps,
+		kernel:  kernel.NewManager(mgr),
+		eval:    eval.NewRunner(mgr),
+		cluster: cluster.NewRegistry(),
+		audit:   audit.NewLogger(500),
 		mux:    http.NewServeMux(),
 	}
 	s.routes()
@@ -90,14 +97,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /v1/proxy/ca.crt", s.handleProxyCA)
 	s.mux.HandleFunc("GET /v1/specs", s.handleListSpecs)
+	s.mux.HandleFunc("GET /v1/policy", s.handleGetPolicy)
+	s.mux.HandleFunc("PUT /v1/policy", s.handleSetPolicy)
 	s.mux.HandleFunc("GET /v1/stats", s.handleStats)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/stats", s.handleSandboxStats)
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDestroySandbox)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/exec", s.handleExec)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/exec/stream", s.handleExecStream)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/tty", s.handleTTY)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/files", s.handleWriteFile)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/files/batch", s.handleBatchWriteFiles)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/files", s.handleReadOrListFile)
@@ -108,8 +119,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/git/status", s.handleGitStatus)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/git/diff", s.handleGitDiff)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/apply", s.handleGitApply)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/clone", s.handleGitClone)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
+	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
+	s.mux.HandleFunc("POST /v1/cluster/workers", s.handleRegisterWorker)
+	s.mux.HandleFunc("GET /v1/cluster/workers", s.handleListWorkers)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 }
 
@@ -157,6 +172,38 @@ func (s *Server) handleListSpecs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"specs": sandbox.ListSpecs(),
 	})
+}
+
+func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
+	eng := s.mgr.Policy()
+	if eng == nil {
+		writeJSON(w, http.StatusOK, policy.Policy{})
+		return
+	}
+	writeJSON(w, http.StatusOK, eng.Policy())
+}
+
+func (s *Server) handleSetPolicy(w http.ResponseWriter, r *http.Request) {
+	var p policy.Policy
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	eng := s.mgr.Policy()
+	if eng == nil {
+		var err error
+		eng, err = policy.NewEngine(p)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		s.mgr.SetPolicy(eng)
+	} else if err := eng.SetPolicy(p); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "policy.update", Status: "ok"})
+	writeJSON(w, http.StatusOK, eng.Policy())
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +265,59 @@ func (s *Server) handleGetSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sb)
+}
+
+func (s *Server) handleSandboxStats(w http.ResponseWriter, r *http.Request) {
+	sb, err := s.mgr.Get(r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	if sp, ok := s.mgr.Driver().(sandbox.StatsProvider); ok {
+		st, err := sp.Stats(r.Context(), sb)
+		if err != nil {
+			writeMappedError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+		return
+	}
+	writeJSON(w, http.StatusOK, sandbox.SandboxStats{
+		SandboxID: sb.ID,
+		Driver:    s.mgr.Driver().Name(),
+		Status:    sb.Status,
+	})
+}
+
+func (s *Server) handleEval(w http.ResponseWriter, r *http.Request) {
+	var suite eval.Suite
+	if err := json.NewDecoder(r.Body).Decode(&suite); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	rep := s.eval.Run(r.Context(), suite)
+	s.audit.Record(audit.Event{Action: "eval.run", Detail: fmt.Sprintf("%s %d/%d", suite.Name, rep.Passed, rep.Total), Status: "ok", DurationMS: rep.DurationMS})
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleRegisterWorker(w http.ResponseWriter, r *http.Request) {
+	var wn cluster.WorkerNode
+	if err := json.NewDecoder(r.Body).Decode(&wn); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if wn.ID == "" || wn.Addr == "" {
+		writeError(w, http.StatusBadRequest, errors.New("id and addr are required"))
+		return
+	}
+	saved := s.cluster.Register(wn)
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workers": s.cluster.List(2 * time.Minute),
+	})
 }
 
 func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
@@ -512,6 +612,49 @@ func (s *Server) handleGitApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleGitClone(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL    string `json:"url"`
+		Branch string `json:"branch,omitempty"`
+		Dest   string `json:"dest,omitempty"`
+		Depth  int    `json:"depth,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.URL) == "" {
+		writeError(w, http.StatusBadRequest, errors.New("url is required"))
+		return
+	}
+	cmd := []string{"git", "clone"}
+	depth := body.Depth
+	if depth <= 0 {
+		depth = 1
+	}
+	cmd = append(cmd, "--depth", fmt.Sprintf("%d", depth))
+	if body.Branch != "" {
+		cmd = append(cmd, "--branch", body.Branch)
+	}
+	dest := body.Dest
+	if dest == "" {
+		dest = "."
+	}
+	cmd = append(cmd, body.URL, dest)
+
+	id := r.PathValue("id")
+	res, err := s.mgr.Exec(r.Context(), id, sandbox.ExecRequest{
+		Cmd:     cmd,
+		Timeout: 2 * time.Minute,
+	})
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "git.clone", SandboxID: id, Detail: body.URL, Status: "ok"})
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleKernelExec(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Language   string  `json:"language"`
@@ -576,6 +719,8 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, sandbox.ErrInvalidRequest), errors.Is(err, sandbox.ErrUnsafePath):
 		writeError(w, http.StatusBadRequest, err)
+	case errors.Is(err, policy.ErrPolicyDenied):
+		writeError(w, http.StatusForbidden, err)
 	case errors.Is(err, sandbox.ErrMaxSandboxesReached):
 		writeError(w, http.StatusTooManyRequests, err)
 	default:

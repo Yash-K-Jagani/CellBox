@@ -97,6 +97,21 @@ type FileEntry struct {
 	ModTime time.Time `json:"mod_time"`
 }
 
+// SandboxStats reports live resource usage telemetry for a sandbox.
+type SandboxStats struct {
+	SandboxID   string  `json:"sandbox_id"`
+	Driver      string  `json:"driver"`
+	Status      string  `json:"status"`
+	MemoryBytes uint64  `json:"memory_bytes"`
+	CPUPercent  float64 `json:"cpu_percent"`
+	PIDs        uint64  `json:"pids"`
+}
+
+// StatsProvider is an optional interface Drivers can implement for live telemetry.
+type StatsProvider interface {
+	Stats(ctx context.Context, sb *Sandbox) (*SandboxStats, error)
+}
+
 // Driver abstracts the underlying isolation backend (Docker, Firecracker, Wasm, etc.).
 type Driver interface {
 	Name() string
