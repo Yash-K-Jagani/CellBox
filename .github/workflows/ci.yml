@@ -31,3 +31,13 @@ jobs:
           python-version: "3.12"
       - name: Run Python SDK unit tests
         run: PYTHONPATH=sdk/python python -m unittest discover -s sdk/python/tests -v
+
+  typescript-sdk-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run TypeScript SDK tests
+        run: node --test sdk/typescript/test/client.test.mjs

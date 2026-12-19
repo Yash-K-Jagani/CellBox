@@ -277,6 +277,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 	stateFile := fs.String("state-file", "", "Optional JSON file path to persist audit logs across restarts")
 	allowDomains := fs.String("allow-domains", "", "Comma-separated egress allowlist domains (enables proxy)")
 	runtime := fs.String("runtime", "", "OCI runtime for containers (e.g. runsc for gVisor)")
+	clusterSchedule := fs.Bool("cluster-schedule", false, "Automatically schedule sandboxes onto registered cluster workers")
 	_ = fs.Parse(args)
 
 	drv, closeDrv, err := newDriver(*driverName, *image)
@@ -352,6 +353,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 	snaps := snapshot.NewManager(mgr, *snapDir)
 	srv := api.NewServer(mgr, p, runner, snaps)
 	srv.SetMCPHandler(mcp.NewServer(mgr, p, runner, snaps))
+	srv.SetClusterSchedule(*clusterSchedule)
 	srv.SetAuditLogger(auditLog)
 	if egressProxy != nil {
 		srv.SetProxy(egressProxy)

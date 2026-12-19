@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -34,9 +35,10 @@ type Server struct {
 	templates *snapshot.TemplateStore
 	kernel    *kernel.Manager
 	eval      *eval.Runner
-	cluster   *cluster.Registry
-	router    *cluster.Router
-	webhooks  *events.Bus
+	cluster         *cluster.Registry
+	router          *cluster.Router
+	clusterSchedule bool
+	webhooks        *events.Bus
 	audit     *audit.Logger
 	proxy  *proxy.AllowlistProxy
 	mcp    http.Handler
@@ -84,6 +86,11 @@ func (s *Server) SetProxy(p *proxy.AllowlistProxy) {
 // SetMCPHandler mounts a Streamable HTTP MCP handler at POST /mcp.
 func (s *Server) SetMCPHandler(h http.Handler) {
 	s.mcp = h
+}
+
+// SetClusterSchedule enables automatic placement of new sandboxes onto registered cluster workers.
+func (s *Server) SetClusterSchedule(enabled bool) {
+	s.clusterSchedule = enabled
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -253,11 +260,28 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
+	var bodyBytes []byte
 	var cfg sandbox.SandboxConfig
 	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		var err error
+		bodyBytes, err = io.ReadAll(r.Body)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
+		}
+		if len(bodyBytes) > 0 {
+			if err := json.Unmarshal(bodyBytes, &cfg); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+	}
+
+	if s.clusterSchedule {
+		if worker, ok := s.cluster.LeastLoaded(2 * time.Minute); ok {
+			if s.forwardCreateToWorker(w, r, worker.Addr, bodyBytes) {
+				return
+			}
 		}
 	}
 
@@ -284,6 +308,41 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	s.audit.Record(audit.Event{Action: "sandbox.create", SandboxID: sb.ID, Detail: sb.Profile, Status: "ok", DurationMS: time.Since(start).Milliseconds()})
 	s.webhooks.Emit("sandbox.created", sb.ID, map[string]string{"profile": sb.Profile})
 	writeJSON(w, http.StatusCreated, sb)
+}
+
+func (s *Server) forwardCreateToWorker(w http.ResponseWriter, r *http.Request, workerAddr string, bodyBytes []byte) bool {
+	if len(bodyBytes) == 0 {
+		bodyBytes = []byte("{}")
+	}
+	targetURL := strings.TrimRight(workerAddr, "/") + "/v1/sandboxes"
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return false
+	}
+	if resp.StatusCode == http.StatusCreated {
+		var sb sandbox.Sandbox
+		if err := json.Unmarshal(respBytes, &sb); err == nil && sb.ID != "" {
+			s.router.Bind(sb.ID, workerAddr)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBytes)
+	return true
 }
 
 func (s *Server) handleListSandboxes(w http.ResponseWriter, r *http.Request) {

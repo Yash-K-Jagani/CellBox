@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0",
+  "description": "Local-first AI Agent Sandbox with hardened Docker/Firecracker isolation, MCP server, and Studio UI",
+  "homepage": "https://github.com/Yash-K-Jagani/CellBox",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Yash-K-Jagani/CellBox/releases/download/v1.0.0/cellbox-windows-amd64.exe#/cellbox.exe"
+    }
+  },
+  "bin": "cellbox.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Yash-K-Jagani/CellBox/releases/download/v$version/cellbox-windows-amd64.exe#/cellbox.exe"
+      }
+    }
+  }
+}

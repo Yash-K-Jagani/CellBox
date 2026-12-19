@@ -152,3 +152,42 @@ func TestAPIServerEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 delete, got %d", rec.Code)
 	}
 }
+
+func TestClusterAutoPlacementAndStickyProxy(t *testing.T) {
+	workerDrv := &apiFakeDriver{}
+	workerMgr := sandbox.NewManager(workerDrv)
+	workerSrv := NewServer(workerMgr, nil, interpreter.NewRunner(workerMgr, nil), snapshot.NewManager(workerMgr, ""))
+	workerHTTP := httptest.NewServer(workerSrv)
+	defer workerHTTP.Close()
+
+	masterMgr := sandbox.NewManager(&apiFakeDriver{})
+	masterSrv := NewServer(masterMgr, nil, interpreter.NewRunner(masterMgr, nil), snapshot.NewManager(masterMgr, ""))
+	masterSrv.SetClusterSchedule(true)
+
+	// Register worker on master
+	rec := httptest.NewRecorder()
+	regBody := `{"id":"w1","addr":"` + workerHTTP.URL + `","driver":"fake","max_sandboxes":10}`
+	masterSrv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/cluster/workers", bytes.NewBufferString(regBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("register worker failed: %d", rec.Code)
+	}
+
+	// Create sandbox on master -> should forward to workerHTTP
+	rec = httptest.NewRecorder()
+	masterSrv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sandboxes", bytes.NewBufferString(`{}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 forwarded create, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var sb sandbox.Sandbox
+	_ = json.Unmarshal(rec.Body.Bytes(), &sb)
+
+	// Master should NOT have it locally; worker SHOULD have it; sticky GET on master should proxy to worker
+	if len(masterMgr.List()) != 0 || len(workerMgr.List()) != 1 {
+		t.Fatalf("expected sandbox on worker only (master=%d worker=%d)", len(masterMgr.List()), len(workerMgr.List()))
+	}
+	rec = httptest.NewRecorder()
+	masterSrv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/sandboxes/"+sb.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 sticky proxy GET, got %d", rec.Code)
+	}
+}

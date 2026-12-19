@@ -170,6 +170,7 @@
           <button class="tab" onclick="setTab('tty', this)">Interactive TTY (WS)</button>
           <button class="tab" onclick="setTab('code', this)">Code Interpreter</button>
           <button class="tab" onclick="setTab('files', this)">Workspace Files</button>
+          <button class="tab" onclick="setTab('control', this)">Templates & Policy</button>
           <button class="tab" onclick="setTab('audit', this)">Audit Log</button>
         </div>
 
@@ -226,6 +227,22 @@
         <div id="tab-audit" style="display:none;">
           <div class="list" id="audit-list"></div>
         </div>
+
+        <div id="tab-control" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <input id="tpl-name" placeholder="Template name (e.g. python-ml)" />
+            <button onclick="saveTemplate()">Save Active as Template</button>
+            <button class="secondary" onclick="loadTelemetry()">Refresh Telemetry</button>
+          </div>
+          <div class="muted" id="sb-telemetry" style="margin-bottom:8px;">Telemetry: select a sandbox</div>
+          <div class="list" id="tpl-list" style="margin-bottom:10px;"></div>
+          <label for="policy-json">Active Policy JSON</label>
+          <textarea id="policy-json" class="code" style="min-height:90px;"></textarea>
+          <div class="row" style="margin-top:6px;">
+            <button class="secondary" onclick="updatePolicy()">Update Policy</button>
+            <span class="muted" id="cluster-workers">Workers: 0</span>
+          </div>
+        </div>
       </div>
     </section>
   </main>
@@ -245,13 +262,43 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","audit"].forEach(t => {
+      ["shell","tty","code","files","control","audit"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       if (name === "files") listFiles();
+      if (name === "control") loadControlTab();
       if (name === "audit") loadAudit();
+    }
+    async function loadControlTab() {
+      const [tpls, pol, wk] = await Promise.all([
+        api("/v1/templates"), api("/v1/policy"), api("/v1/cluster/workers")
+      ]);
+      document.getElementById("tpl-list").innerHTML = (tpls.templates || []).map(t =>
+        `<div class="sb-item"><span class="mono">${t.name}</span><span class="muted">${t.size_bytes} B</span></div>`
+      ).join("") || `<div class="muted">No saved templates</div>`;
+      document.getElementById("policy-json").value = JSON.stringify(pol, null, 2);
+      document.getElementById("cluster-workers").textContent = "Workers: " + ((wk.workers || []).length);
+      if (activeId) loadTelemetry();
+    }
+    async function loadTelemetry() {
+      if (!activeId) return;
+      const st = await api(`/v1/sandboxes/${activeId}/stats`);
+      document.getElementById("sb-telemetry").textContent =
+        `Telemetry (${st.sandbox_id}): driver=${st.driver} status=${st.status} mem=${st.memory_bytes} B cpu=${(st.cpu_percent || 0).toFixed(1)}% pids=${st.pids || 0}`;
+    }
+    async function saveTemplate() {
+      if (!activeId) return alert("Select a sandbox first.");
+      const name = document.getElementById("tpl-name").value.trim();
+      if (!name) return alert("Enter a template name.");
+      await api("/v1/templates", { method: "POST", body: JSON.stringify({ sandbox_id: activeId, name }) });
+      await loadControlTab();
+    }
+    async function updatePolicy() {
+      const pol = JSON.parse(document.getElementById("policy-json").value);
+      await api("/v1/policy", { method: "PUT", body: JSON.stringify(pol) });
+      alert("Policy updated!");
     }
     let ttyWS = null;
     function connectTTY() {
