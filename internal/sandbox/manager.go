@@ -33,6 +33,7 @@ type Manager struct {
 	driver       Driver
 	mu           sync.RWMutex
 	sandboxes    map[string]*Sandbox
+	lastActivity map[string]time.Time
 	maxSandboxes int
 	policy       *policy.Engine
 }
@@ -43,6 +44,7 @@ func NewManager(driver Driver) *Manager {
 	return &Manager{
 		driver:       driver,
 		sandboxes:    make(map[string]*Sandbox),
+		lastActivity: make(map[string]time.Time),
 		maxSandboxes: DefaultMaxSandboxes,
 		policy:       eng,
 	}
@@ -127,6 +129,7 @@ func (m *Manager) Create(ctx context.Context, cfg SandboxConfig) (*Sandbox, erro
 
 	m.mu.Lock()
 	m.sandboxes[sb.ID] = sb
+	m.lastActivity[sb.ID] = time.Now()
 	m.mu.Unlock()
 
 	return sb, nil
@@ -154,9 +157,30 @@ func (m *Manager) List() []*Sandbox {
 	return out
 }
 
+func (m *Manager) touchAndWake(ctx context.Context, id string) (*Sandbox, error) {
+	m.mu.Lock()
+	sb, ok := m.sandboxes[id]
+	if !ok {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w: %s", ErrSandboxNotFound, id)
+	}
+	m.lastActivity[id] = time.Now()
+	paused := sb.Status == "paused"
+	m.mu.Unlock()
+
+	if paused {
+		if pauser, ok := m.driver.(Pauser); ok {
+			if err := pauser.Unpause(ctx, sb); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return sb, nil
+}
+
 // Exec runs a command inside the specified sandbox.
 func (m *Manager) Exec(ctx context.Context, id string, req ExecRequest) (*ExecResult, error) {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +214,7 @@ func (m *Manager) Exec(ctx context.Context, id string, req ExecRequest) (*ExecRe
 
 // ExecStream runs a command and streams stdout/stderr to the provided writers.
 func (m *Manager) ExecStream(ctx context.Context, id string, req ExecRequest, stdout, stderr io.Writer) (int, error) {
-	sb, err := m.Get(id)
+	sb, err := m.touchAndWake(ctx, id)
 	if err != nil {
 		return -1, err
 	}
@@ -348,6 +372,7 @@ func (m *Manager) Destroy(ctx context.Context, id string) error {
 	m.mu.Lock()
 	sb.Status = StatusDestroyed
 	delete(m.sandboxes, id)
+	delete(m.lastActivity, id)
 	m.mu.Unlock()
 	return nil
 }
@@ -395,6 +420,49 @@ func (m *Manager) reapExpired(ctx context.Context, now time.Time) {
 
 	for _, id := range expired {
 		_ = m.Destroy(ctx, id)
+	}
+}
+
+// StartIdlePauser periodically pauses sandboxes that have been idle longer than idleTimeout.
+func (m *Manager) StartIdlePauser(ctx context.Context, idleTimeout, checkInterval time.Duration) {
+	if idleTimeout <= 0 {
+		return
+	}
+	if checkInterval <= 0 {
+		checkInterval = 30 * time.Second
+	}
+	ticker := time.NewTicker(checkInterval)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				m.pauseIdle(ctx, now, idleTimeout)
+			}
+		}
+	}()
+}
+
+func (m *Manager) pauseIdle(ctx context.Context, now time.Time, idleTimeout time.Duration) {
+	pauser, ok := m.driver.(Pauser)
+	if !ok {
+		return
+	}
+	m.mu.RLock()
+	var toPause []*Sandbox
+	for id, sb := range m.sandboxes {
+		if sb.Status == StatusRunning {
+			if last, ok := m.lastActivity[id]; ok && now.Sub(last) > idleTimeout {
+				toPause = append(toPause, sb)
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, sb := range toPause {
+		_ = pauser.Pause(ctx, sb)
 	}
 }
 

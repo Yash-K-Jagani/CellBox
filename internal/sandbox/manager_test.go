@@ -14,7 +14,25 @@ type mockDriver struct {
 	mu        sync.Mutex
 	files     map[string][]byte
 	destroyed map[string]bool
+	paused    int
+	unpaused  int
 	lastReq   ExecRequest
+}
+
+func (m *mockDriver) Pause(ctx context.Context, sb *Sandbox) error {
+	m.mu.Lock()
+	m.paused++
+	sb.Status = "paused"
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockDriver) Unpause(ctx context.Context, sb *Sandbox) error {
+	m.mu.Lock()
+	m.unpaused++
+	sb.Status = StatusRunning
+	m.mu.Unlock()
+	return nil
 }
 
 func newMockDriver() *mockDriver {
@@ -180,5 +198,28 @@ func TestManagerReaper(t *testing.T) {
 	}
 	if len(mgr.List()) != 0 {
 		t.Fatalf("expected 0 sandboxes after reap, got %d", len(mgr.List()))
+	}
+}
+
+func TestIdleAutoPauseAndWake(t *testing.T) {
+	ctx := context.Background()
+	drv := newMockDriver()
+	mgr := NewManager(drv)
+
+	sb, err := mgr.Create(ctx, SandboxConfig{})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	mgr.pauseIdle(ctx, time.Now().Add(5*time.Minute), 1*time.Minute)
+	if drv.paused != 1 || sb.Status != "paused" {
+		t.Fatalf("expected sandbox to be paused, got paused=%d status=%s", drv.paused, sb.Status)
+	}
+
+	// Exec should transparently wake it up
+	if _, err := mgr.Exec(ctx, sb.ID, ExecRequest{Shell: "echo wake"}); err != nil {
+		t.Fatalf("Exec wake failed: %v", err)
+	}
+	if drv.unpaused != 1 || sb.Status != StatusRunning {
+		t.Fatalf("expected sandbox to be unpaused, got unpaused=%d status=%s", drv.unpaused, sb.Status)
 	}
 }

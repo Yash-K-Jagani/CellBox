@@ -170,6 +170,7 @@
           <button class="tab" onclick="setTab('tty', this)">Interactive TTY (WS)</button>
           <button class="tab" onclick="setTab('code', this)">Code Interpreter</button>
           <button class="tab" onclick="setTab('files', this)">Workspace Files</button>
+          <button class="tab" onclick="setTab('eval', this)">Eval Runner</button>
           <button class="tab" onclick="setTab('control', this)">Templates & Policy</button>
           <button class="tab" onclick="setTab('audit', this)">Audit Log</button>
         </div>
@@ -228,6 +229,22 @@
           <div class="list" id="audit-list"></div>
         </div>
 
+        <div id="tab-eval" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <button onclick="runEvalSuite()">Run Eval Suite</button>
+            <span class="muted" id="eval-summary"></span>
+          </div>
+          <textarea id="eval-json" class="code" style="min-height:110px;">{
+  "name": "smoke-suite",
+  "concurrency": 2,
+  "tasks": [
+    {"name": "math", "files": {"calc.py": "print(6*7)"}, "check_cmd": "python3 calc.py"},
+    {"name": "shell", "check_cmd": "echo ok"}
+  ]
+}</textarea>
+          <div class="list" id="eval-results" style="margin-top:10px;"></div>
+        </div>
+
         <div id="tab-control" style="display:none;">
           <div class="row" style="margin-bottom:8px;">
             <input id="tpl-name" placeholder="Template name (e.g. python-ml)" />
@@ -262,7 +279,7 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","control","audit"].forEach(t => {
+      ["shell","tty","code","files","eval","control","audit"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
@@ -270,6 +287,15 @@
       if (name === "files") listFiles();
       if (name === "control") loadControlTab();
       if (name === "audit") loadAudit();
+    }
+    async function runEvalSuite() {
+      const suite = JSON.parse(document.getElementById("eval-json").value);
+      document.getElementById("eval-summary").textContent = "Running...";
+      const rep = await api("/v1/eval", { method: "POST", body: JSON.stringify(suite) });
+      document.getElementById("eval-summary").textContent = `Passed ${rep.passed}/${rep.total} in ${rep.duration_ms}ms`;
+      document.getElementById("eval-results").innerHTML = (rep.results || []).map(r =>
+        `<div class="sb-item"><div><span class="mono">${r.name}</span> <span class="muted">(${r.duration_ms}ms)</span><div class="muted">${(r.stdout || r.error || "").trim()}</div></div><span class="badge">${r.passed ? "PASS" : "FAIL"}</span></div>`
+      ).join("");
     }
     async function loadControlTab() {
       const [tpls, pol, wk] = await Promise.all([

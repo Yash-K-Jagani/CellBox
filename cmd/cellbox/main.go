@@ -278,6 +278,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 	allowDomains := fs.String("allow-domains", "", "Comma-separated egress allowlist domains (enables proxy)")
 	runtime := fs.String("runtime", "", "OCI runtime for containers (e.g. runsc for gVisor)")
 	clusterSchedule := fs.Bool("cluster-schedule", false, "Automatically schedule sandboxes onto registered cluster workers")
+	idlePause := fs.Duration("idle-pause", 0, "Automatically pause idle sandboxes after this duration (e.g. 5m)")
 	_ = fs.Parse(args)
 
 	drv, closeDrv, err := newDriver(*driverName, *image)
@@ -290,6 +291,9 @@ func cmdDaemon(ctx context.Context, args []string) {
 	mgr := sandbox.NewManager(drv)
 	mgr.SetMaxSandboxes(*maxSandboxes)
 	mgr.StartReaper(ctx, 30*time.Second)
+	if *idlePause > 0 {
+		mgr.StartIdlePauser(ctx, *idlePause, 30*time.Second)
+	}
 	defer func() { _ = mgr.DestroyAll(context.Background()) }()
 
 	auditLog := audit.NewLogger(500)

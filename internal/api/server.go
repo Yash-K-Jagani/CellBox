@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"cellbox/internal/audit"
+	"cellbox/internal/auth"
 	"cellbox/internal/cluster"
 	"cellbox/internal/eval"
 	"cellbox/internal/events"
@@ -39,28 +39,29 @@ type Server struct {
 	router          *cluster.Router
 	clusterSchedule bool
 	webhooks        *events.Bus
-	audit     *audit.Logger
-	proxy  *proxy.AllowlistProxy
-	mcp    http.Handler
-	apiKey string
-	mux    *http.ServeMux
+	audit           *audit.Logger
+	proxy           *proxy.AllowlistProxy
+	mcp             http.Handler
+	auth            *auth.KeyStore
+	mux             *http.ServeMux
 }
 
 // NewServer creates an HTTP API server wired to the CellBox subsystems.
 func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, snaps *snapshot.Manager) *Server {
 	s := &Server{
-		mgr:    mgr,
-		pool:   p,
-		runner: runner,
-		snaps:     snaps,
-		templates: snapshot.NewTemplateStore(snaps),
-		kernel:    kernel.NewManager(mgr),
-		eval:      eval.NewRunner(mgr),
-		cluster:   cluster.NewRegistry(),
-		router:    cluster.NewRouter(),
-		webhooks:  events.NewBus(),
-		audit:     audit.NewLogger(500),
-		mux:    http.NewServeMux(),
+		mgr:             mgr,
+		pool:            p,
+		runner:          runner,
+		snaps:           snaps,
+		templates:       snapshot.NewTemplateStore(snaps),
+		kernel:          kernel.NewManager(mgr),
+		eval:            eval.NewRunner(mgr),
+		cluster:         cluster.NewRegistry(),
+		router:          cluster.NewRouter(),
+		webhooks:        events.NewBus(),
+		audit:           audit.NewLogger(500),
+		auth:            auth.NewKeyStore(),
+		mux:             http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -68,7 +69,12 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 
 // SetAPIKey enables Bearer token authentication on /v1/* endpoints.
 func (s *Server) SetAPIKey(key string) {
-	s.apiKey = key
+	s.auth.SetLegacyAdminToken(key)
+}
+
+// KeyStore returns the RBAC API key store.
+func (s *Server) KeyStore() *auth.KeyStore {
+	return s.auth
 }
 
 // SetAuditLogger replaces the default audit logger.
@@ -94,11 +100,14 @@ func (s *Server) SetClusterSchedule(enabled bool) {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.apiKey != "" && strings.HasPrefix(r.URL.Path, "/v1/") {
-		auth := r.Header.Get("Authorization")
-		expected := "Bearer " + s.apiKey
-		if subtle.ConstantTimeCompare([]byte(auth), []byte(expected)) != 1 {
-			writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
+	if s.auth.Enabled() && strings.HasPrefix(r.URL.Path, "/v1/") {
+		sk, err := s.auth.Authenticate(r.Header.Get("Authorization"))
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, err)
+			return
+		}
+		if err := auth.Authorize(sk, r.Method, r.URL.Path); err != nil {
+			writeError(w, http.StatusForbidden, err)
 			return
 		}
 	}
@@ -156,6 +165,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
 	s.mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
 	s.mux.HandleFunc("DELETE /v1/webhooks/{id}", s.handleDeleteWebhook)
+	s.mux.HandleFunc("POST /v1/auth/keys", s.handleCreateAPIKey)
+	s.mux.HandleFunc("GET /v1/auth/keys", s.handleListAPIKeys)
+	s.mux.HandleFunc("DELETE /v1/auth/keys/{id}", s.handleRevokeAPIKey)
 	s.mux.HandleFunc("POST /v1/cluster/workers", s.handleRegisterWorker)
 	s.mux.HandleFunc("GET /v1/cluster/workers", s.handleListWorkers)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
@@ -516,6 +528,40 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
+}
+
+func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TenantID     string `json:"tenant_id"`
+		Role         string `json:"role"`
+		MaxSandboxes int    `json:"max_sandboxes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	sk, rawTok, err := s.auth.CreateKey(body.TenantID, body.Role, body.MaxSandboxes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"key":   sk,
+		"token": rawTok,
+	})
+}
+
+func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"keys": s.auth.ListKeys()})
+}
+
+func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.auth.RevokeKey(id) {
+		writeError(w, http.StatusNotFound, errors.New("api key not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked", "id": id})
 }
 
 type execAPIRequest struct {
