@@ -75,10 +75,16 @@ func TestRunnerPythonAndValidation(t *testing.T) {
 	if res.ExitCode != 0 || res.Stdout != "42\n" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if !strings.HasSuffix(drv.writtenPath, ".py") || drv.writtenCode != "print(6 * 7)" {
-		t.Fatalf("unexpected written file: %s %q", drv.writtenPath, drv.writtenCode)
+	if len(drv.lastCmd) != 4 || drv.lastCmd[0] != "python3" || drv.lastCmd[2] != "-c" {
+		t.Fatalf("unexpected inline exec cmd: %v", drv.lastCmd)
 	}
-	if len(drv.lastCmd) != 3 || drv.lastCmd[0] != "python3" || drv.lastCmd[1] != "-u" {
-		t.Fatalf("unexpected exec cmd: %v", drv.lastCmd)
+
+	// Large snippet (>4KB) should fall back to WriteFile
+	bigCode := strings.Repeat("x = 1\n", 800)
+	if _, err := runner.Run(ctx, CodeRequest{Language: "python", Code: bigCode}); err != nil {
+		t.Fatalf("Run bigCode failed: %v", err)
+	}
+	if !strings.HasSuffix(drv.writtenPath, ".py") || drv.writtenCode != bigCode {
+		t.Fatalf("expected WriteFile fallback for >4KB code, got %s", drv.writtenPath)
 	}
 }

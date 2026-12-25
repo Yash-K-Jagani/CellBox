@@ -30,30 +30,36 @@ type CodeResult struct {
 }
 
 type langSpec struct {
-	ext string
-	cmd func(scriptPath string) []string
+	ext       string
+	cmd       func(scriptPath string) []string
+	inlineCmd func(code string) []string
 }
 
 var languages = map[string]langSpec{
 	"python": {
-		ext: ".py",
-		cmd: func(p string) []string { return []string{"python3", "-u", p} },
+		ext:       ".py",
+		cmd:       func(p string) []string { return []string{"python3", "-u", p} },
+		inlineCmd: func(c string) []string { return []string{"python3", "-u", "-c", c} },
 	},
 	"py": {
-		ext: ".py",
-		cmd: func(p string) []string { return []string{"python3", "-u", p} },
+		ext:       ".py",
+		cmd:       func(p string) []string { return []string{"python3", "-u", p} },
+		inlineCmd: func(c string) []string { return []string{"python3", "-u", "-c", c} },
 	},
 	"javascript": {
-		ext: ".js",
-		cmd: func(p string) []string { return []string{"node", p} },
+		ext:       ".js",
+		cmd:       func(p string) []string { return []string{"node", p} },
+		inlineCmd: func(c string) []string { return []string{"node", "-e", c} },
 	},
 	"js": {
-		ext: ".js",
-		cmd: func(p string) []string { return []string{"node", p} },
+		ext:       ".js",
+		cmd:       func(p string) []string { return []string{"node", p} },
+		inlineCmd: func(c string) []string { return []string{"node", "-e", c} },
 	},
 	"node": {
-		ext: ".js",
-		cmd: func(p string) []string { return []string{"node", p} },
+		ext:       ".js",
+		cmd:       func(p string) []string { return []string{"node", p} },
+		inlineCmd: func(c string) []string { return []string{"node", "-e", c} },
 	},
 	"bash": {
 		ext: ".sh",
@@ -103,22 +109,30 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 		}
 		sbID = sb.ID
 		defer func() {
-			if r.pool != nil {
-				_ = r.pool.Release(context.Background(), sbID)
-			} else {
-				_ = r.mgr.Destroy(context.Background(), sbID)
-			}
+			go func(id string) {
+				if r.pool != nil {
+					_ = r.pool.Release(context.Background(), id)
+				} else {
+					_ = r.mgr.Destroy(context.Background(), id)
+				}
+			}(sbID)
 		}()
 	}
 
-	scriptName := fmt.Sprintf(".cellbox_run_%d%s", time.Now().UnixNano(), spec.ext)
-	scriptPath := "/workspace/" + scriptName
-	if err := r.mgr.WriteFile(ctx, sbID, scriptPath, []byte(req.Code), 0o600); err != nil {
-		return nil, fmt.Errorf("write code file: %w", err)
+	var cmd []string
+	if spec.inlineCmd != nil && len(req.Code) <= 4096 && !strings.ContainsRune(req.Code, 0) {
+		cmd = spec.inlineCmd(req.Code)
+	} else {
+		scriptName := fmt.Sprintf(".cellbox_run_%d%s", time.Now().UnixNano(), spec.ext)
+		scriptPath := "/workspace/" + scriptName
+		if err := r.mgr.WriteFile(ctx, sbID, scriptPath, []byte(req.Code), 0o600); err != nil {
+			return nil, fmt.Errorf("write code file: %w", err)
+		}
+		cmd = spec.cmd(scriptName)
 	}
 
 	execRes, err := r.mgr.Exec(ctx, sbID, sandbox.ExecRequest{
-		Cmd:     spec.cmd(scriptName),
+		Cmd:     cmd,
 		WorkDir: sandbox.DefaultWorkspaceDir,
 		Timeout: req.Timeout,
 	})

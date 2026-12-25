@@ -305,7 +305,7 @@ func (d *Driver) WriteFile(ctx context.Context, sb *sandbox.Sandbox, filePath st
 	dir := path.Dir(filePath)
 	base := path.Base(filePath)
 
-	if dir != "/" && dir != "." {
+	if dir != "/" && dir != "." && dir != sandbox.DefaultWorkspaceDir && dir != "/tmp" {
 		if _, err := d.Exec(ctx, sb, sandbox.ExecRequest{
 			Cmd:     []string{"mkdir", "-p", dir},
 			WorkDir: "/",
