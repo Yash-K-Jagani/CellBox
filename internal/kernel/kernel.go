@@ -1,9 +1,15 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -36,16 +42,26 @@ type ExecResult struct {
 
 // Manager manages stateful Python and Node.js REPL kernels inside sandboxes.
 type Manager struct {
-	sbMgr   *sandbox.Manager
-	mu      sync.Mutex
-	started map[string]bool // key: sandboxID + ":" + lang
+	sbMgr      *sandbox.Manager
+	mu         sync.Mutex
+	ports      map[string]int         // key: sandboxID + ":" + lang -> port
+	localProcs map[string]*os.Process // key: sandboxID + ":" + lang -> local OS process
+	httpClient *http.Client
 }
 
 // NewManager creates a stateful kernel Manager.
 func NewManager(sbMgr *sandbox.Manager) *Manager {
 	return &Manager{
-		sbMgr:   sbMgr,
-		started: make(map[string]bool),
+		sbMgr:      sbMgr,
+		ports:      make(map[string]int),
+		localProcs: make(map[string]*os.Process),
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:    32,
+				IdleConnTimeout: 60 * time.Second,
+			},
+		},
 	}
 }
 
@@ -68,12 +84,13 @@ func (m *Manager) Exec(ctx context.Context, req ExecRequest) (*ExecResult, error
 	if strings.TrimSpace(req.Code) == "" {
 		return nil, fmt.Errorf("%w: code must not be empty", sandbox.ErrInvalidRequest)
 	}
-	lang, port, err := normalizeLang(req.Language)
+	lang, defaultPort, err := normalizeLang(req.Language)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := m.ensureStarted(ctx, req.SandboxID, lang, port); err != nil {
+	port, err := m.ensureStarted(ctx, req.SandboxID, lang, defaultPort)
+	if err != nil {
 		return nil, err
 	}
 
@@ -84,25 +101,44 @@ func (m *Manager) Exec(ctx context.Context, req ExecRequest) (*ExecResult, error
 		timeout = sandbox.DefaultExecTimeout
 	}
 
-	res, err := m.sbMgr.Exec(ctx, req.SandboxID, sandbox.ExecRequest{
-		Cmd:     []string{"curl", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", fmt.Sprintf("http://127.0.0.1:%d/exec", port)},
-		Stdin:   string(payload),
-		Timeout: timeout,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("kernel exec: %w", err)
-	}
-	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("kernel request failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
-	}
-
 	var out struct {
 		Stdout string `json:"stdout"`
 		Stderr string `json:"stderr"`
 		Error  string `json:"error"`
 	}
-	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
-		return nil, fmt.Errorf("decode kernel response: %w (raw: %q)", err, res.Stdout)
+
+	if m.sbMgr.Driver().Name() == "local" {
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/exec", port), bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		resp, err := m.httpClient.Do(httpReq)
+		if err != nil {
+			return nil, fmt.Errorf("local kernel exec: %w", err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("decode kernel response: %w (raw: %q)", err, string(raw))
+		}
+	} else {
+		res, err := m.sbMgr.Exec(ctx, req.SandboxID, sandbox.ExecRequest{
+			Cmd:     []string{"curl", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", fmt.Sprintf("http://127.0.0.1:%d/exec", port)},
+			Stdin:   string(payload),
+			Timeout: timeout,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("kernel exec: %w", err)
+		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("kernel request failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+			return nil, fmt.Errorf("decode kernel response: %w (raw: %q)", err, res.Stdout)
+		}
 	}
 
 	return &ExecResult{
@@ -115,28 +151,82 @@ func (m *Manager) Exec(ctx context.Context, req ExecRequest) (*ExecResult, error
 	}, nil
 }
 
-func (m *Manager) ensureStarted(ctx context.Context, sbID, lang string, port int) error {
+func freePort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port, nil
+}
+
+func (m *Manager) ensureStarted(ctx context.Context, sbID, lang string, defaultPort int) (int, error) {
 	key := sbID + ":" + lang
 	m.mu.Lock()
-	already := m.started[key]
+	if port, ok := m.ports[key]; ok {
+		m.mu.Unlock()
+		return port, nil
+	}
 	m.mu.Unlock()
-	if already {
-		return nil
-	}
 
-	var scriptPath, scriptBody, launchCmd string
+	port := defaultPort
+	var scriptName, scriptBody string
 	if lang == "python" {
-		scriptPath = "/tmp/_cellbox_py_kernel.py"
+		scriptName = ".cellbox_py_kernel.py"
 		scriptBody = pyKernelScript
-		launchCmd = fmt.Sprintf("nohup python3 -u %s %d >/tmp/_cellbox_py_kernel.log 2>&1 &", scriptPath, port)
 	} else {
-		scriptPath = "/tmp/_cellbox_js_kernel.js"
+		scriptName = ".cellbox_js_kernel.js"
 		scriptBody = jsKernelScript
-		launchCmd = fmt.Sprintf("nohup node %s %d >/tmp/_cellbox_js_kernel.log 2>&1 &", scriptPath, port)
 	}
+	scriptPath := "/workspace/" + scriptName
 
 	if err := m.sbMgr.WriteFile(ctx, sbID, scriptPath, []byte(scriptBody), 0o600); err != nil {
-		return fmt.Errorf("write kernel script: %w", err)
+		return 0, fmt.Errorf("write kernel script: %w", err)
+	}
+
+	if m.sbMgr.Driver().Name() == "local" {
+		var err error
+		port, err = freePort()
+		if err != nil {
+			return 0, fmt.Errorf("allocate local kernel port: %w", err)
+		}
+		bin := "python3"
+		args := []string{"-u", scriptName, fmt.Sprintf("%d", port)}
+		if lang != "python" {
+			bin = "node"
+			args = []string{scriptName, fmt.Sprintf("%d", port)}
+		}
+		cmd := exec.Command(bin, args...)
+		if wsProvider, ok := m.sbMgr.Driver().(interface{ WorkspaceDir(string) string }); ok {
+			if dir := wsProvider.WorkspaceDir(sbID); dir != "" {
+				cmd.Dir = dir
+			}
+		}
+		if err := cmd.Start(); err != nil {
+			return 0, fmt.Errorf("start local %s kernel: %w", lang, err)
+		}
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			resp, hErr := m.httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+			if hErr == nil {
+				_ = resp.Body.Close()
+				m.mu.Lock()
+				m.ports[key] = port
+				m.localProcs[key] = cmd.Process
+				m.mu.Unlock()
+				return port, nil
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		_ = cmd.Process.Kill()
+		return 0, fmt.Errorf("local %s kernel did not become healthy on port %d", lang, port)
+	}
+
+	launchCmd := fmt.Sprintf("nohup python3 -u %s %d >/tmp/_cellbox_py_kernel.log 2>&1 &", scriptName, port)
+	if lang != "python" {
+		launchCmd = fmt.Sprintf("nohup node %s %d >/tmp/_cellbox_js_kernel.log 2>&1 &", scriptName, port)
 	}
 
 	// Start background server and poll localhost until ready (up to ~2s).
@@ -152,16 +242,37 @@ exit 1`, launchCmd, port)
 		Timeout: 10 * time.Second,
 	})
 	if err != nil {
-		return fmt.Errorf("start %s kernel: %w", lang, err)
+		return 0, fmt.Errorf("start %s kernel: %w", lang, err)
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("start %s kernel failed (exit %d): %s", lang, res.ExitCode, res.Stderr)
+		return 0, fmt.Errorf("start %s kernel failed (exit %d): %s", lang, res.ExitCode, res.Stderr)
 	}
 
 	m.mu.Lock()
-	m.started[key] = true
+	m.ports[key] = port
 	m.mu.Unlock()
-	return nil
+	return port, nil
+}
+
+// StopSandbox kills any local kernel processes associated with sandboxID.
+func (m *Manager) StopSandbox(sandboxID string) {
+	prefix := sandboxID + ":"
+	m.mu.Lock()
+	var procs []*os.Process
+	for k, p := range m.localProcs {
+		if strings.HasPrefix(k, prefix) {
+			procs = append(procs, p)
+			delete(m.localProcs, k)
+			delete(m.ports, k)
+		}
+	}
+	m.mu.Unlock()
+	for _, p := range procs {
+		if p != nil {
+			_ = p.Kill()
+			_, _ = p.Wait()
+		}
+	}
 }
 
 const pyKernelScript = `import contextlib, io, json, sys, traceback

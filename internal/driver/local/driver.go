@@ -83,8 +83,24 @@ func (d *Driver) resolvePath(sb *sandbox.Sandbox, containerPath string) (string,
 	return absTarget, nil
 }
 
+var bufPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
+}
+
 func (d *Driver) Exec(ctx context.Context, sb *sandbox.Sandbox, req sandbox.ExecRequest) (*sandbox.ExecResult, error) {
-	var outBuf, errBuf bytes.Buffer
+	outBuf := bufPool.Get().(*bytes.Buffer)
+	errBuf := bufPool.Get().(*bytes.Buffer)
+	outBuf.Reset()
+	errBuf.Reset()
+	defer func() {
+		if outBuf.Cap() <= 64*1024 {
+			bufPool.Put(outBuf)
+		}
+		if errBuf.Cap() <= 64*1024 {
+			bufPool.Put(errBuf)
+		}
+	}()
+
 	start := time.Now()
 	timeout := req.Timeout
 	if timeout <= 0 {
@@ -93,7 +109,7 @@ func (d *Driver) Exec(ctx context.Context, sb *sandbox.Sandbox, req sandbox.Exec
 	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	code, err := d.ExecStream(execCtx, sb, req, &outBuf, &errBuf)
+	code, err := d.ExecStream(execCtx, sb, req, outBuf, errBuf)
 	dur := time.Since(start)
 	timedOut := execCtx.Err() == context.DeadlineExceeded
 	res := &sandbox.ExecResult{
@@ -119,7 +135,16 @@ func (d *Driver) ExecStream(ctx context.Context, sb *sandbox.Sandbox, req sandbo
 
 	var cmd *exec.Cmd
 	if len(req.Cmd) > 0 {
-		cmd = exec.CommandContext(ctx, req.Cmd[0], req.Cmd[1:]...)
+		args := make([]string, len(req.Cmd)-1)
+		for i, a := range req.Cmd[1:] {
+			if strings.HasPrefix(a, "/workspace/") || strings.HasPrefix(a, "/tmp/") {
+				if resolved, rErr := d.resolvePath(sb, a); rErr == nil {
+					a = resolved
+				}
+			}
+			args[i] = a
+		}
+		cmd = exec.CommandContext(ctx, req.Cmd[0], args...)
 	} else {
 		if os.PathSeparator == '\\' {
 			cmd = exec.CommandContext(ctx, "cmd", "/C", req.Shell)
@@ -301,6 +326,14 @@ func (d *Driver) Destroy(ctx context.Context, sb *sandbox.Sandbox) error {
 		return os.RemoveAll(dir)
 	}
 	return nil
+}
+
+// WorkspaceDir returns the host directory for a local sandbox ID.
+func (d *Driver) WorkspaceDir(id string) string {
+	d.mu.RLock()
+	dir := d.dirs[id]
+	d.mu.RUnlock()
+	return dir
 }
 
 // ClearWorkspace removes all contents inside the local sandbox workspace directory.

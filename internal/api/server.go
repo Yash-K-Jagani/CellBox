@@ -450,6 +450,9 @@ func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.kernel != nil {
+		s.kernel.StopSandbox(id)
+	}
 	var err error
 	if s.pool != nil {
 		err = s.pool.Release(r.Context(), id)

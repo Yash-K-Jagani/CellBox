@@ -90,3 +90,20 @@ func TestPoolWarmAcquireAndClose(t *testing.T) {
 		t.Fatalf("expected 0 idle after Close, got %d", p.IdleCount(sandbox.ProfileCoding))
 	}
 }
+
+func BenchmarkPoolAcquireRelease(b *testing.B) {
+	ctx := context.Background()
+	mgr := sandbox.NewManager(&stubDriver{})
+	p := New(mgr, Config{SizePerProfile: 8, Profiles: []string{sandbox.ProfileCoding}})
+	p.Start(ctx)
+	defer func() { _ = p.Close(ctx) }()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sb, err := p.Acquire(ctx, sandbox.SandboxConfig{Profile: sandbox.ProfileCoding})
+		if err != nil {
+			b.Fatal(err)
+		}
+		_ = p.Release(ctx, sb.ID)
+	}
+}

@@ -111,13 +111,15 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 		}()
 	}
 
-	scriptPath := fmt.Sprintf("/tmp/_cellbox_run_%d%s", time.Now().UnixNano(), spec.ext)
+	scriptName := fmt.Sprintf(".cellbox_run_%d%s", time.Now().UnixNano(), spec.ext)
+	scriptPath := "/workspace/" + scriptName
 	if err := r.mgr.WriteFile(ctx, sbID, scriptPath, []byte(req.Code), 0o600); err != nil {
 		return nil, fmt.Errorf("write code file: %w", err)
 	}
 
 	execRes, err := r.mgr.Exec(ctx, sbID, sandbox.ExecRequest{
-		Cmd:     spec.cmd(scriptPath),
+		Cmd:     spec.cmd(scriptName),
+		WorkDir: sandbox.DefaultWorkspaceDir,
 		Timeout: req.Timeout,
 	})
 	if err != nil {
