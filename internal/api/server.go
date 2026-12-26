@@ -138,6 +138,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /v1/proxy/ca.crt", s.handleProxyCA)
 	s.mux.HandleFunc("GET /v1/specs", s.handleListSpecs)
+	s.mux.HandleFunc("GET /v1/languages", s.handleListLanguages)
 	s.mux.HandleFunc("GET /v1/policy", s.handleGetPolicy)
 	s.mux.HandleFunc("PUT /v1/policy", s.handleSetPolicy)
 	s.mux.HandleFunc("GET /v1/stats", s.handleStats)
@@ -222,6 +223,12 @@ func (s *Server) handleProxyCA(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListSpecs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"specs": sandbox.ListSpecs(),
+	})
+}
+
+func (s *Server) handleListLanguages(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"languages": interpreter.SupportedLanguages(),
 	})
 }
 

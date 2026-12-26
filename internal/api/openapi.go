@@ -13,6 +13,7 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 			"/healthz":                               map[string]any{"get": map[string]any{"summary": "Health check"}},
 			"/metrics":                               map[string]any{"get": map[string]any{"summary": "Prometheus metrics"}},
 			"/v1/specs":                              map[string]any{"get": map[string]any{"summary": "List sandbox specs"}},
+			"/v1/languages":                          map[string]any{"get": map[string]any{"summary": "List supported interpreter languages"}},
 			"/v1/policy":                             map[string]any{"get": map[string]any{"summary": "Get active policy"}, "put": map[string]any{"summary": "Update policy"}},
 			"/v1/stats":                              map[string]any{"get": map[string]any{"summary": "System statistics"}},
 			"/v1/audit":                              map[string]any{"get": map[string]any{"summary": "Recent audit events"}},

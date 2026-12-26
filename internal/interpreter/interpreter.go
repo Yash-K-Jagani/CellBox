@@ -3,6 +3,8 @@ package interpreter
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,46 +31,215 @@ type CodeResult struct {
 	TimedOut  bool          `json:"timed_out"`
 }
 
+// LanguageInfo describes a supported language runtime.
+type LanguageInfo struct {
+	Name     string   `json:"name"`
+	Aliases  []string `json:"aliases,omitempty"`
+	Compiled bool     `json:"compiled"`
+}
+
 type langSpec struct {
+	canonical string
 	ext       string
-	cmd       func(scriptPath string) []string
+	compiled  bool
+	cmd       func(scriptPath string, isWinLocal bool) []string
 	inlineCmd func(code string) []string
+	prepCode  func(code string) string
 }
 
 var languages = map[string]langSpec{
 	"python": {
+		canonical: "python",
 		ext:       ".py",
-		cmd:       func(p string) []string { return []string{"python3", "-u", p} },
+		cmd:       func(p string, _ bool) []string { return []string{"python3", "-u", p} },
 		inlineCmd: func(c string) []string { return []string{"python3", "-u", "-c", c} },
 	},
 	"py": {
+		canonical: "python",
 		ext:       ".py",
-		cmd:       func(p string) []string { return []string{"python3", "-u", p} },
+		cmd:       func(p string, _ bool) []string { return []string{"python3", "-u", p} },
 		inlineCmd: func(c string) []string { return []string{"python3", "-u", "-c", c} },
 	},
 	"javascript": {
+		canonical: "javascript",
 		ext:       ".js",
-		cmd:       func(p string) []string { return []string{"node", p} },
+		cmd:       func(p string, _ bool) []string { return []string{"node", p} },
 		inlineCmd: func(c string) []string { return []string{"node", "-e", c} },
 	},
 	"js": {
+		canonical: "javascript",
 		ext:       ".js",
-		cmd:       func(p string) []string { return []string{"node", p} },
+		cmd:       func(p string, _ bool) []string { return []string{"node", p} },
 		inlineCmd: func(c string) []string { return []string{"node", "-e", c} },
 	},
 	"node": {
+		canonical: "javascript",
 		ext:       ".js",
-		cmd:       func(p string) []string { return []string{"node", p} },
+		cmd:       func(p string, _ bool) []string { return []string{"node", p} },
 		inlineCmd: func(c string) []string { return []string{"node", "-e", c} },
 	},
+	"typescript": {
+		canonical: "typescript",
+		ext:       ".ts",
+		cmd:       func(p string, _ bool) []string { return []string{"node", p} },
+	},
+	"ts": {
+		canonical: "typescript",
+		ext:       ".ts",
+		cmd:       func(p string, _ bool) []string { return []string{"node", p} },
+	},
+	"go": {
+		canonical: "go",
+		ext:       ".go",
+		compiled:  true,
+		cmd:       func(p string, _ bool) []string { return []string{"go", "run", p} },
+	},
+	"golang": {
+		canonical: "go",
+		ext:       ".go",
+		compiled:  true,
+		cmd:       func(p string, _ bool) []string { return []string{"go", "run", p} },
+	},
+	"c": {
+		canonical: "c",
+		ext:       ".c",
+		compiled:  true,
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{"cmd", "/C", fmt.Sprintf("gcc %s -o .cellbox_c_bin.exe && .cellbox_c_bin.exe", p)}
+			}
+			return []string{"/bin/sh", "-c", fmt.Sprintf("gcc %s -o .cellbox_c_bin && ./.cellbox_c_bin", p)}
+		},
+	},
+	"cpp": {
+		canonical: "cpp",
+		ext:       ".cpp",
+		compiled:  true,
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{"cmd", "/C", fmt.Sprintf("g++ -std=c++17 %s -o .cellbox_cpp_bin.exe && .cellbox_cpp_bin.exe", p)}
+			}
+			return []string{"/bin/sh", "-c", fmt.Sprintf("g++ -std=c++17 %s -o .cellbox_cpp_bin && ./.cellbox_cpp_bin", p)}
+		},
+	},
+	"c++": {
+		canonical: "cpp",
+		ext:       ".cpp",
+		compiled:  true,
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{"cmd", "/C", fmt.Sprintf("g++ -std=c++17 %s -o .cellbox_cpp_bin.exe && .cellbox_cpp_bin.exe", p)}
+			}
+			return []string{"/bin/sh", "-c", fmt.Sprintf("g++ -std=c++17 %s -o .cellbox_cpp_bin && ./.cellbox_cpp_bin", p)}
+		},
+	},
+	"rust": {
+		canonical: "rust",
+		ext:       ".rs",
+		compiled:  true,
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{"cmd", "/C", fmt.Sprintf("rustc %s -o .cellbox_rs_bin.exe && .cellbox_rs_bin.exe", p)}
+			}
+			return []string{"/bin/sh", "-c", fmt.Sprintf("rustc %s -o .cellbox_rs_bin && ./.cellbox_rs_bin", p)}
+		},
+	},
+	"rs": {
+		canonical: "rust",
+		ext:       ".rs",
+		compiled:  true,
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{"cmd", "/C", fmt.Sprintf("rustc %s -o .cellbox_rs_bin.exe && .cellbox_rs_bin.exe", p)}
+			}
+			return []string{"/bin/sh", "-c", fmt.Sprintf("rustc %s -o .cellbox_rs_bin && ./.cellbox_rs_bin", p)}
+		},
+	},
+	"java": {
+		canonical: "java",
+		ext:       ".java",
+		compiled:  true,
+		cmd:       func(p string, _ bool) []string { return []string{"java", p} },
+	},
+	"ruby": {
+		canonical: "ruby",
+		ext:       ".rb",
+		cmd:       func(p string, _ bool) []string { return []string{"ruby", p} },
+		inlineCmd: func(c string) []string { return []string{"ruby", "-e", c} },
+	},
+	"rb": {
+		canonical: "ruby",
+		ext:       ".rb",
+		cmd:       func(p string, _ bool) []string { return []string{"ruby", p} },
+		inlineCmd: func(c string) []string { return []string{"ruby", "-e", c} },
+	},
+	"php": {
+		canonical: "php",
+		ext:       ".php",
+		cmd:       func(p string, _ bool) []string { return []string{"php", p} },
+		prepCode: func(c string) string {
+			if !strings.Contains(c, "<?php") {
+				return "<?php\n" + c
+			}
+			return c
+		},
+	},
+	"perl": {
+		canonical: "perl",
+		ext:       ".pl",
+		cmd:       func(p string, _ bool) []string { return []string{"perl", p} },
+		inlineCmd: func(c string) []string { return []string{"perl", "-e", c} },
+	},
+	"pl": {
+		canonical: "perl",
+		ext:       ".pl",
+		cmd:       func(p string, _ bool) []string { return []string{"perl", p} },
+		inlineCmd: func(c string) []string { return []string{"perl", "-e", c} },
+	},
+	"powershell": {
+		canonical: "powershell",
+		ext:       ".ps1",
+		cmd:       func(p string, _ bool) []string { return []string{"pwsh", "-NoProfile", "-NonInteractive", "-File", p} },
+		inlineCmd: func(c string) []string { return []string{"pwsh", "-NoProfile", "-NonInteractive", "-Command", c} },
+	},
+	"pwsh": {
+		canonical: "powershell",
+		ext:       ".ps1",
+		cmd:       func(p string, _ bool) []string { return []string{"pwsh", "-NoProfile", "-NonInteractive", "-File", p} },
+		inlineCmd: func(c string) []string { return []string{"pwsh", "-NoProfile", "-NonInteractive", "-Command", c} },
+	},
 	"bash": {
-		ext: ".sh",
-		cmd: func(p string) []string { return []string{"bash", p} },
+		canonical: "bash",
+		ext:       ".sh",
+		cmd:       func(p string, _ bool) []string { return []string{"bash", p} },
 	},
 	"sh": {
-		ext: ".sh",
-		cmd: func(p string) []string { return []string{"/bin/sh", p} },
+		canonical: "sh",
+		ext:       ".sh",
+		cmd:       func(p string, _ bool) []string { return []string{"/bin/sh", p} },
 	},
+}
+
+// SupportedLanguages returns metadata for all supported interpreter languages.
+func SupportedLanguages() []LanguageInfo {
+	byCanon := make(map[string]*LanguageInfo)
+	for k, spec := range languages {
+		info, ok := byCanon[spec.canonical]
+		if !ok {
+			info = &LanguageInfo{Name: spec.canonical, Compiled: spec.compiled}
+			byCanon[spec.canonical] = info
+		}
+		if k != spec.canonical {
+			info.Aliases = append(info.Aliases, k)
+		}
+	}
+	out := make([]LanguageInfo, 0, len(byCanon))
+	for _, info := range byCanon {
+		sort.Strings(info.Aliases)
+		out = append(out, *info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // Runner executes code snippets inside sandboxes (ephemeral or persistent).
@@ -87,7 +258,7 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 	langKey := strings.ToLower(strings.TrimSpace(req.Language))
 	spec, ok := languages[langKey]
 	if !ok {
-		return nil, fmt.Errorf("%w: unsupported language %q (supported: python, javascript, bash, sh)", sandbox.ErrInvalidRequest, req.Language)
+		return nil, fmt.Errorf("%w: unsupported language %q", sandbox.ErrInvalidRequest, req.Language)
 	}
 	if strings.TrimSpace(req.Code) == "" {
 		return nil, fmt.Errorf("%w: code must not be empty", sandbox.ErrInvalidRequest)
@@ -119,22 +290,37 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 		}()
 	}
 
+	code := req.Code
+	if spec.prepCode != nil {
+		code = spec.prepCode(code)
+	}
+
+	isWinLocal := runtime.GOOS == "windows" && r.mgr.Driver().Name() == "local"
 	var cmd []string
-	if spec.inlineCmd != nil && len(req.Code) <= 4096 && !strings.ContainsRune(req.Code, 0) {
-		cmd = spec.inlineCmd(req.Code)
+	if spec.inlineCmd != nil && len(code) <= 4096 && !strings.ContainsRune(code, 0) {
+		cmd = spec.inlineCmd(code)
 	} else {
-		scriptName := fmt.Sprintf(".cellbox_run_%d%s", time.Now().UnixNano(), spec.ext)
+		scriptName := fmt.Sprintf("cellbox_run_%d%s", time.Now().UnixNano(), spec.ext)
+		if spec.canonical == "java" {
+			// Single-file Java execution works cleanest with Main.java or .java filename.
+			scriptName = fmt.Sprintf("CellBoxRun_%d.java", time.Now().UnixNano())
+		}
 		scriptPath := "/workspace/" + scriptName
-		if err := r.mgr.WriteFile(ctx, sbID, scriptPath, []byte(req.Code), 0o600); err != nil {
+		if err := r.mgr.WriteFile(ctx, sbID, scriptPath, []byte(code), 0o600); err != nil {
 			return nil, fmt.Errorf("write code file: %w", err)
 		}
-		cmd = spec.cmd(scriptName)
+		cmd = spec.cmd(scriptName, isWinLocal)
+	}
+
+	timeout := req.Timeout
+	if timeout <= 0 && spec.compiled {
+		timeout = 60 * time.Second
 	}
 
 	execRes, err := r.mgr.Exec(ctx, sbID, sandbox.ExecRequest{
 		Cmd:     cmd,
 		WorkDir: sandbox.DefaultWorkspaceDir,
-		Timeout: req.Timeout,
+		Timeout: timeout,
 	})
 	if err != nil {
 		return nil, err
@@ -142,7 +328,7 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 
 	return &CodeResult{
 		SandboxID: sbID,
-		Language:  langKey,
+		Language:  spec.canonical,
 		ExitCode:  execRes.ExitCode,
 		Stdout:    execRes.Stdout,
 		Stderr:    execRes.Stderr,

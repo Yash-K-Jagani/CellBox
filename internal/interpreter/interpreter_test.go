@@ -58,8 +58,11 @@ func TestRunnerPythonAndValidation(t *testing.T) {
 	mgr := sandbox.NewManager(drv)
 	runner := NewRunner(mgr, nil)
 
-	if _, err := runner.Run(ctx, CodeRequest{Language: "rust", Code: "fn main(){}"}); err == nil {
+	if _, err := runner.Run(ctx, CodeRequest{Language: "brainfuck", Code: "+++"}); err == nil {
 		t.Fatalf("expected error for unsupported language")
+	}
+	if len(SupportedLanguages()) < 12 {
+		t.Fatalf("expected at least 12 supported languages, got %d", len(SupportedLanguages()))
 	}
 	if _, err := runner.Run(ctx, CodeRequest{Language: "python", Code: "   "}); err == nil {
 		t.Fatalf("expected error for empty code")

@@ -499,7 +499,7 @@ func toolDefinitions() []toolDef {
 				"type":     "object",
 				"required": []string{"language", "code"},
 				"properties": map[string]any{
-					"language":    map[string]any{"type": "string", "description": "python, javascript, bash, or sh"},
+					"language":    map[string]any{"type": "string", "description": "python, javascript, typescript, go, c, cpp, rust, java, ruby, php, perl, powershell, bash, or sh"},
 					"code":        map[string]any{"type": "string"},
 					"sandbox_id":  map[string]any{"type": "string", "description": "Optional existing sandbox ID"},
 					"timeout_sec": map[string]any{"type": "number"},
