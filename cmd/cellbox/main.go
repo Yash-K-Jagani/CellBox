@@ -354,6 +354,12 @@ func cmdDaemon(ctx context.Context, args []string) {
 	}
 
 	runner := interpreter.NewRunner(mgr, p)
+	if *driverName == "local" && *poolSize > 0 {
+		fp := interpreter.NewFastPool(2)
+		fp.Start()
+		defer fp.Close()
+		runner.SetFastPool(fp)
+	}
 	snaps := snapshot.NewManager(mgr, *snapDir)
 	srv := api.NewServer(mgr, p, runner, snaps)
 	srv.SetMCPHandler(mcp.NewServer(mgr, p, runner, snaps))
@@ -416,6 +422,12 @@ func cmdMCP(ctx context.Context, args []string) {
 	}
 
 	runner := interpreter.NewRunner(mgr, p)
+	if *driverName == "local" && *poolSize > 0 {
+		fp := interpreter.NewFastPool(2)
+		fp.Start()
+		defer fp.Close()
+		runner.SetFastPool(fp)
+	}
 	snaps := snapshot.NewManager(mgr, *snapDir)
 	mcpSrv := mcp.NewServer(mgr, p, runner, snaps)
 

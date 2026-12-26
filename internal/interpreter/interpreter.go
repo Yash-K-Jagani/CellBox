@@ -215,9 +215,9 @@ var languages = map[string]langSpec{
 		ext:       ".sh",
 		cmd: func(p string, isWinLocal bool) []string {
 			if isWinLocal {
-				return []string{resolveWinShell("bash"), p}
+				return []string{resolveWinShell("bash"), "--norc", "--noprofile", p}
 			}
-			return []string{"bash", p}
+			return []string{"bash", "--norc", "--noprofile", p}
 		},
 	},
 	"sh": {
@@ -267,13 +267,19 @@ func SupportedLanguages() []LanguageInfo {
 
 // Runner executes code snippets inside sandboxes (ephemeral or persistent).
 type Runner struct {
-	mgr  *sandbox.Manager
-	pool *pool.Pool
+	mgr      *sandbox.Manager
+	pool     *pool.Pool
+	fastPool *FastPool
 }
 
 // NewRunner creates a code interpreter Runner. pool may be nil.
 func NewRunner(mgr *sandbox.Manager, p *pool.Pool) *Runner {
 	return &Runner{mgr: mgr, pool: p}
+}
+
+// SetFastPool attaches a pre-warmed worker pool for sub-10ms ephemeral execution.
+func (r *Runner) SetFastPool(fp *FastPool) {
+	r.fastPool = fp
 }
 
 // Run executes a code snippet and returns structured output.
@@ -289,6 +295,11 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 
 	sbID := req.SandboxID
 	ephemeral := sbID == ""
+	if ephemeral && r.fastPool != nil && r.mgr.Driver().Name() == "local" {
+		if res, handled, err := r.fastPool.Run(ctx, spec.canonical, req.Code, req.Timeout); handled {
+			return res, err
+		}
+	}
 	if ephemeral {
 		cfg := sandbox.SandboxConfig{Profile: sandbox.ProfileCoding}
 		var sb *sandbox.Sandbox
