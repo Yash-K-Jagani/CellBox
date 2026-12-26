@@ -10,9 +10,20 @@ type WorkerNode struct {
 	ID            string    `json:"id"`
 	Addr          string    `json:"addr"`
 	Driver        string    `json:"driver"`
+	Region        string    `json:"region,omitempty"`
+	Tags          []string  `json:"tags,omitempty"`
+	MemoryMB      int64     `json:"memory_mb,omitempty"`
+	CPUs          float64   `json:"cpus,omitempty"`
 	MaxSandboxes  int       `json:"max_sandboxes"`
 	ActiveCount   int       `json:"active_count"`
 	LastHeartbeat time.Time `json:"last_heartbeat"`
+}
+
+// Summary aggregates cluster-wide capacity and utilization.
+type Summary struct {
+	Workers         int `json:"workers"`
+	TotalCapacity   int `json:"total_capacity"`
+	ActiveSandboxes int `json:"active_sandboxes"`
 }
 
 // Registry tracks active remote worker nodes.
@@ -57,19 +68,77 @@ func (r *Registry) List(maxAge time.Duration) []WorkerNode {
 
 // LeastLoaded returns the live worker with the lowest utilization ratio (ActiveCount / MaxSandboxes).
 func (r *Registry) LeastLoaded(maxAge time.Duration) (WorkerNode, bool) {
+	return r.LeastLoadedMatching(maxAge, "", nil)
+}
+
+// LeastLoadedMatching selects the least-loaded live worker matching optional region and required tags.
+func (r *Registry) LeastLoadedMatching(maxAge time.Duration, region string, requiredTags []string) (WorkerNode, bool) {
 	live := r.List(maxAge)
-	if len(live) == 0 {
+	var candidates []WorkerNode
+	for _, w := range live {
+		if w.MaxSandboxes > 0 && w.ActiveCount >= w.MaxSandboxes {
+			continue
+		}
+		if region != "" && w.Region != region {
+			continue
+		}
+		if !hasAllTags(w.Tags, requiredTags) {
+			continue
+		}
+		candidates = append(candidates, w)
+	}
+	if len(candidates) == 0 {
 		return WorkerNode{}, false
 	}
-	best := live[0]
+	best := candidates[0]
 	bestScore := utilization(best)
-	for _, w := range live[1:] {
+	for _, w := range candidates[1:] {
 		if sc := utilization(w); sc < bestScore {
 			best = w
 			bestScore = sc
 		}
 	}
 	return best, true
+}
+
+// AdjustActive updates a worker's active sandbox count optimistically between heartbeats.
+func (r *Registry) AdjustActive(workerID string, delta int) {
+	r.mu.Lock()
+	if w, ok := r.workers[workerID]; ok {
+		w.ActiveCount += delta
+		if w.ActiveCount < 0 {
+			w.ActiveCount = 0
+		}
+		r.workers[workerID] = w
+	}
+	r.mu.Unlock()
+}
+
+// Summary returns cluster-wide worker count, capacity, and active sandboxes.
+func (r *Registry) Summary(maxAge time.Duration) Summary {
+	live := r.List(maxAge)
+	s := Summary{Workers: len(live)}
+	for _, w := range live {
+		s.TotalCapacity += w.MaxSandboxes
+		s.ActiveSandboxes += w.ActiveCount
+	}
+	return s
+}
+
+func hasAllTags(have, need []string) bool {
+	if len(need) == 0 {
+		return true
+	}
+	set := make(map[string]struct{}, len(have))
+	for _, t := range have {
+		set[t] = struct{}{}
+	}
+	for _, req := range need {
+		if _, ok := set[req]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func utilization(w WorkerNode) float64 {

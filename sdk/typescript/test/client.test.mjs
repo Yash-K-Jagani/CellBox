@@ -8,4 +8,7 @@ test("TypeScript SDK source exports CellBoxClient and SandboxSession", async () 
   assert.ok(src.includes("export class SandboxSession"));
   assert.ok(src.includes("fork("));
   assert.ok(src.includes("runEval("));
+  assert.ok(src.includes("clusterSummary("));
+  assert.ok(src.includes("createApiKey("));
+  assert.ok(src.includes("usage("));
 });

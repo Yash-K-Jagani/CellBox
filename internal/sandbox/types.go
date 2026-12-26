@@ -56,6 +56,8 @@ type SandboxConfig struct {
 	ReadOnlyRootfs    *bool             `json:"read_only_rootfs,omitempty"`
 	ProxyURL          string            `json:"proxy_url,omitempty"`
 	Runtime           string            `json:"runtime,omitempty"`
+	Region            string            `json:"region,omitempty"`
+	Tags              []string          `json:"tags,omitempty"`
 }
 
 // Sandbox represents a live or recently stopped sandbox instance.

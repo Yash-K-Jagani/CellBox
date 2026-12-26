@@ -107,6 +107,8 @@ class CellBoxClient:
         profile: str | None = None,
         network_mode: str | None = None,
         workspace_host_path: str | None = None,
+        region: str | None = None,
+        tags: list[str] | None = None,
     ) -> SandboxSession:
         payload: dict[str, Any] = {}
         if spec:
@@ -117,8 +119,33 @@ class CellBoxClient:
             payload["network_mode"] = network_mode
         if workspace_host_path:
             payload["workspace_host_path"] = workspace_host_path
+        if region:
+            payload["region"] = region
+        if tags:
+            payload["tags"] = tags
         data = self._request("POST", "/v1/sandboxes", payload)
         return SandboxSession(self, data)
+
+    def usage(self, tenant_id: str | None = None) -> dict[str, Any]:
+        if tenant_id:
+            return self._request("GET", f"/v1/usage/{tenant_id}")
+        return self._request("GET", "/v1/usage")
+
+    def cluster_workers(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/v1/cluster/workers").get("workers", [])
+
+    def cluster_summary(self) -> dict[str, Any]:
+        return self._request("GET", "/v1/cluster/summary")
+
+    def create_api_key(self, tenant_id: str, role: str = "operator", max_sandboxes: int = 0) -> dict[str, Any]:
+        return self._request("POST", "/v1/auth/keys", {
+            "tenant_id": tenant_id,
+            "role": role,
+            "max_sandboxes": max_sandboxes,
+        })
+
+    def revoke_api_key(self, key_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/v1/auth/keys/{key_id}")
 
     def run_code(
         self,

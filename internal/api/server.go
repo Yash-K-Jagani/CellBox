@@ -19,6 +19,7 @@ import (
 	"cellbox/internal/events"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/kernel"
+	"cellbox/internal/metering"
 	"cellbox/internal/policy"
 	"cellbox/internal/pool"
 	"cellbox/internal/proxy"
@@ -40,6 +41,7 @@ type Server struct {
 	router          *cluster.Router
 	clusterSchedule bool
 	webhooks        *events.Bus
+	metering        *metering.Ledger
 	audit           *audit.Logger
 	proxy           *proxy.AllowlistProxy
 	mcp             http.Handler
@@ -60,6 +62,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		cluster:         cluster.NewRegistry(),
 		router:          cluster.NewRouter(),
 		webhooks:        events.NewBus(),
+		metering:        metering.NewLedger(),
 		audit:           audit.NewLogger(500),
 		auth:            auth.NewKeyStore(),
 		mux:             http.NewServeMux(),
@@ -120,9 +123,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Sticky reverse-proxy for sandboxes hosted on remote cluster workers.
 	if strings.HasPrefix(r.URL.Path, "/v1/sandboxes/") {
 		rest := strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/")
-		sbID, _, _ := strings.Cut(rest, "/")
+		sbID, suffix, _ := strings.Cut(rest, "/")
 		if sbID != "" {
 			if workerAddr, ok := s.router.Lookup(sbID); ok {
+				if r.Method == http.MethodDelete && suffix == "" {
+					s.metering.RecordSandboxDestroyed(sbID)
+					s.router.Unbind(sbID)
+				} else if r.Method == http.MethodPost && (suffix == "exec" || suffix == "exec/stream" || suffix == "kernel/exec") {
+					s.metering.RecordExec(sbID, 0)
+				}
 				cluster.ProxyRequest(w, r, workerAddr)
 				return
 			}
@@ -177,6 +186,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/auth/keys/{id}", s.handleRevokeAPIKey)
 	s.mux.HandleFunc("POST /v1/cluster/workers", s.handleRegisterWorker)
 	s.mux.HandleFunc("GET /v1/cluster/workers", s.handleListWorkers)
+	s.mux.HandleFunc("GET /v1/cluster/summary", s.handleClusterSummary)
+	s.mux.HandleFunc("GET /v1/usage", s.handleListUsage)
+	s.mux.HandleFunc("GET /v1/usage/{tenantId}", s.handleGetUsage)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 }
 
@@ -319,8 +331,8 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.clusterSchedule {
-		if worker, ok := s.cluster.LeastLoaded(2 * time.Minute); ok {
-			if s.forwardCreateToWorker(w, r, worker.Addr, bodyBytes) {
+		if worker, ok := s.cluster.LeastLoadedMatching(2*time.Minute, cfg.Region, cfg.Tags); ok {
+			if s.forwardCreateToWorker(w, r, worker, cfg.TenantID, bodyBytes) {
 				return
 			}
 		}
@@ -347,15 +359,16 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.audit.Record(audit.Event{Action: "sandbox.create", SandboxID: sb.ID, Detail: sb.Profile, Status: "ok", DurationMS: time.Since(start).Milliseconds()})
+	s.metering.RecordSandboxCreated(sb.TenantID, sb.ID)
 	s.webhooks.Emit("sandbox.created", sb.ID, map[string]string{"profile": sb.Profile})
 	writeJSON(w, http.StatusCreated, sb)
 }
 
-func (s *Server) forwardCreateToWorker(w http.ResponseWriter, r *http.Request, workerAddr string, bodyBytes []byte) bool {
+func (s *Server) forwardCreateToWorker(w http.ResponseWriter, r *http.Request, worker cluster.WorkerNode, tenantID string, bodyBytes []byte) bool {
 	if len(bodyBytes) == 0 {
 		bodyBytes = []byte("{}")
 	}
-	targetURL := strings.TrimRight(workerAddr, "/") + "/v1/sandboxes"
+	targetURL := strings.TrimRight(worker.Addr, "/") + "/v1/sandboxes"
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return false
@@ -377,7 +390,9 @@ func (s *Server) forwardCreateToWorker(w http.ResponseWriter, r *http.Request, w
 	if resp.StatusCode == http.StatusCreated {
 		var sb sandbox.Sandbox
 		if err := json.Unmarshal(respBytes, &sb); err == nil && sb.ID != "" {
-			s.router.Bind(sb.ID, workerAddr)
+			s.router.Bind(sb.ID, worker.Addr)
+			s.cluster.AdjustActive(worker.ID, 1)
+			s.metering.RecordSandboxCreated(tenantID, sb.ID)
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -455,6 +470,31 @@ func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleClusterSummary(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.cluster.Summary(2*time.Minute))
+}
+
+func (s *Server) handleListUsage(w http.ResponseWriter, r *http.Request) {
+	if sk, ok := r.Context().Value(ctxKeyAuth).(auth.ScopedKey); ok && sk.Role != auth.RoleAdmin {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"usage": []metering.TenantUsage{s.metering.Get(sk.TenantID)},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"usage": s.metering.List(),
+	})
+}
+
+func (s *Server) handleGetUsage(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("tenantId")
+	if sk, ok := r.Context().Value(ctxKeyAuth).(auth.ScopedKey); ok && sk.Role != auth.RoleAdmin && sk.TenantID != tenantID {
+		writeError(w, http.StatusForbidden, auth.ErrForbidden)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.metering.Get(tenantID))
+}
+
 func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if s.kernel != nil {
@@ -471,6 +511,7 @@ func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record(audit.Event{Action: "sandbox.destroy", SandboxID: id, Status: "ok"})
+	s.metering.RecordSandboxDestroyed(id)
 	s.webhooks.Emit("sandbox.destroyed", id, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "destroyed", "id": id})
 }
@@ -640,6 +681,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		Status:     "ok",
 		DurationMS: res.Duration.Milliseconds(),
 	})
+	s.metering.RecordExec(id, res.Duration.Milliseconds())
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -973,6 +1015,11 @@ func (s *Server) handleRunCode(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
+	tenantID := "default"
+	if sk, ok := r.Context().Value(ctxKeyAuth).(auth.ScopedKey); ok {
+		tenantID = sk.TenantID
+	}
+	s.metering.RecordCodeRun(tenantID, res.Duration.Milliseconds())
 	s.audit.Record(audit.Event{Action: "code.run", SandboxID: res.SandboxID, Detail: res.Language, Status: "ok", DurationMS: res.Duration.Milliseconds()})
 	writeJSON(w, http.StatusOK, res)
 }

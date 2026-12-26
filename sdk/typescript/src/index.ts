@@ -28,6 +28,8 @@ export interface CreateSandboxOptions {
   template?: string;
   network_mode?: string;
   workspace_host_path?: string;
+  region?: string;
+  tags?: string[];
 }
 
 export interface EvalSuite {
@@ -153,6 +155,30 @@ export class CellBoxClient {
 
   destroySandbox(id: string): Promise<{ status: string }> {
     return this.request("DELETE", `/v1/sandboxes/${id}`);
+  }
+
+  usage(tenantId?: string): Promise<Record<string, unknown>> {
+    return this.request("GET", tenantId ? `/v1/usage/${tenantId}` : "/v1/usage");
+  }
+
+  clusterWorkers(): Promise<{ workers: Array<Record<string, unknown>> }> {
+    return this.request("GET", "/v1/cluster/workers");
+  }
+
+  clusterSummary(): Promise<{ workers: number; total_capacity: number; active_sandboxes: number }> {
+    return this.request("GET", "/v1/cluster/summary");
+  }
+
+  createApiKey(tenantId: string, role: "admin" | "operator" | "readonly" = "operator", maxSandboxes = 0): Promise<{ key: Record<string, unknown>; token: string }> {
+    return this.request("POST", "/v1/auth/keys", {
+      tenant_id: tenantId,
+      role,
+      max_sandboxes: maxSandboxes,
+    });
+  }
+
+  revokeApiKey(keyId: string): Promise<{ status: string }> {
+    return this.request("DELETE", `/v1/auth/keys/${keyId}`);
   }
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {

@@ -546,27 +546,57 @@ func cmdWorker(ctx context.Context, args []string) {
 	fs := flag.NewFlagSet("worker", flag.ExitOnError)
 	id := fs.String("id", fmt.Sprintf("worker-%d", time.Now().Unix()%10000), "Worker ID")
 	master := fs.String("master", "http://127.0.0.1:8080", "Control plane daemon URL")
+	masterKey := fs.String("master-key", "", "Optional Bearer API key for authenticating with master")
 	addr := fs.String("addr", "127.0.0.1:8090", "Worker HTTP listen address")
 	driverName := fs.String("driver", "docker", "Sandbox driver (docker|local)")
+	region := fs.String("region", "", "Worker region/zone (e.g. us-east-1)")
+	tags := fs.String("tags", "", "Comma-separated capability tags (e.g. docker,gpu)")
+	maxSandboxes := fs.Int("max-sandboxes", 32, "Maximum sandboxes on this worker")
 	_ = fs.Parse(args)
 
+	var tagList []string
+	if *tags != "" {
+		for _, t := range strings.Split(*tags, ",") {
+			if tt := strings.TrimSpace(t); tt != "" {
+				tagList = append(tagList, tt)
+			}
+		}
+	}
+
+	httpCli := &http.Client{Timeout: 5 * time.Second}
 	reg := func() {
+		activeCount := 0
+		if stResp, err := httpCli.Get("http://" + *addr + "/v1/stats"); err == nil {
+			var st struct {
+				ActiveSandboxes int `json:"active_sandboxes"`
+			}
+			_ = json.NewDecoder(stResp.Body).Decode(&st)
+			_ = stResp.Body.Close()
+			activeCount = st.ActiveSandboxes
+		}
 		payload, _ := json.Marshal(cluster.WorkerNode{
 			ID:           *id,
 			Addr:         "http://" + *addr,
 			Driver:       *driverName,
-			MaxSandboxes: 32,
+			Region:       *region,
+			Tags:         tagList,
+			MaxSandboxes: *maxSandboxes,
+			ActiveCount:  activeCount,
 		})
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(*master, "/")+"/v1/cluster/workers", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
-		if resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req); err == nil {
+		if *masterKey != "" {
+			req.Header.Set("Authorization", "Bearer "+*masterKey)
+		}
+		if resp, err := httpCli.Do(req); err == nil {
 			_ = resp.Body.Close()
 		}
 	}
 
-	reg()
 	go func() {
-		t := time.NewTicker(30 * time.Second)
+		time.Sleep(500 * time.Millisecond)
+		reg()
+		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()
 		for {
 			select {
@@ -578,5 +608,5 @@ func cmdWorker(ctx context.Context, args []string) {
 		}
 	}()
 
-	cmdDaemon(ctx, []string{"--driver", *driverName, "--addr", *addr})
+	cmdDaemon(ctx, []string{"--driver", *driverName, "--addr", *addr, "--max-sandboxes", fmt.Sprintf("%d", *maxSandboxes)})
 }

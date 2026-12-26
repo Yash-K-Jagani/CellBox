@@ -34,6 +34,20 @@ func (rt *Router) Unbind(sandboxID string) {
 	rt.mu.Unlock()
 }
 
+// UnbindWorker removes all routes pointing to workerAddr.
+func (rt *Router) UnbindWorker(workerAddr string) int {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	removed := 0
+	for id, addr := range rt.routes {
+		if addr == workerAddr {
+			delete(rt.routes, id)
+			removed++
+		}
+	}
+	return removed
+}
+
 // Lookup returns the worker address owning sandboxID, if remote.
 func (rt *Router) Lookup(sandboxID string) (string, bool) {
 	rt.mu.RLock()

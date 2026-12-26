@@ -31,4 +31,15 @@ func TestClusterRegistry(t *testing.T) {
 	if _, ok := rt.Lookup("cb-1"); ok {
 		t.Fatalf("expected route to be unbound")
 	}
+
+	// Region + tag matching & optimistic AdjustActive
+	reg.Register(WorkerNode{ID: "eu-gpu", Addr: "http://10.0.0.6:8080", Region: "eu-west", Tags: []string{"gpu", "docker"}, MaxSandboxes: 4})
+	reg.AdjustActive("eu-gpu", 1)
+	if m, ok := reg.LeastLoadedMatching(1*time.Minute, "eu-west", []string{"gpu"}); !ok || m.ID != "eu-gpu" || m.ActiveCount != 1 {
+		t.Fatalf("expected eu-gpu with ActiveCount=1, got %+v ok=%v", m, ok)
+	}
+	sum := reg.Summary(1 * time.Minute)
+	if sum.Workers < 4 || sum.TotalCapacity <= 0 {
+		t.Fatalf("unexpected cluster summary: %+v", sum)
+	}
 }
