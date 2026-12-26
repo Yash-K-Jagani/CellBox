@@ -33,10 +33,10 @@ func (cc *CompileCache) cacheKey(lang, code string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Run executes a compiled language (c, cpp, rust, go) using cached binaries when available.
+// Run executes a compiled language (c, cpp, rust, go, csharp) using cached binaries when available.
 func (cc *CompileCache) Run(ctx context.Context, lang, code string, timeout time.Duration) (*CodeResult, bool, error) {
 	switch lang {
-	case "c", "cpp", "rust", "go":
+	case "c", "cpp", "rust", "go", "csharp":
 	default:
 		return nil, false, nil
 	}
@@ -121,6 +121,35 @@ func (cc *CompileCache) compile(ctx context.Context, lang, code, binPath string)
 	case "go":
 		srcName = "main.go"
 		cmd = exec.CommandContext(ctx, "go", "build", "-o", binPath, srcName)
+	case "csharp":
+		srcName = "Program.cs"
+		csproj := `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>`
+		_ = os.WriteFile(filepath.Join(tmpDir, "App.csproj"), []byte(csproj), 0o600)
+		outDir := filepath.Join(tmpDir, "out")
+		cmd = exec.CommandContext(ctx, "dotnet", "build", "-c", "Release", "-o", outDir, "--nologo", "-v", "q")
+		if err := os.WriteFile(filepath.Join(tmpDir, srcName), []byte(code), 0o600); err != nil {
+			return nil, err
+		}
+		cmd.Dir = tmpDir
+		var ob, eb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &ob, &eb
+		if err := cmd.Run(); err != nil {
+			return &CodeResult{SandboxID: "ccache-csharp", Language: lang, ExitCode: 1, Stdout: ob.String(), Stderr: eb.String()}, nil
+		}
+		exeSrc := filepath.Join(outDir, "App")
+		if runtime.GOOS == "windows" {
+			exeSrc += ".exe"
+		}
+		// Copy App.exe + App.dll + App.runtimeconfig.json into binPath's dir or copy exe
+		if b, rErr := os.ReadFile(exeSrc); rErr == nil {
+			_ = os.WriteFile(binPath, b, 0o755)
+		}
+		for _, extra := range []string{"App.dll", "App.runtimeconfig.json", "App.deps.json"} {
+			if b, rErr := os.ReadFile(filepath.Join(outDir, extra)); rErr == nil {
+				_ = os.WriteFile(filepath.Join(filepath.Dir(binPath), extra), b, 0o644)
+			}
+		}
+		return nil, nil
 	}
 	if err := os.WriteFile(filepath.Join(tmpDir, srcName), []byte(code), 0o600); err != nil {
 		return nil, err

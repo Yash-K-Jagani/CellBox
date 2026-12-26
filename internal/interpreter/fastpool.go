@@ -48,7 +48,7 @@ func NewFastPool(sizePerLang int) *FastPool {
 	return &FastPool{
 		idle:  make(map[string][]*fastWorker),
 		size:  sizePerLang,
-		langs: []string{"python", "javascript", "typescript", "powershell", "ruby", "php", "perl", "bash", "sh"},
+		langs: []string{"python", "javascript", "typescript", "powershell", "ruby", "php", "perl", "java", "bash", "sh"},
 		client: &http.Client{
 			Timeout: 60 * time.Second,
 			Transport: &http.Transport{
@@ -187,8 +187,9 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 
 func (fp *FastPool) runShellPipe(ctx context.Context, w *fastWorker, lang, code string, timeout time.Duration, start time.Time) (*CodeResult, bool, error) {
 	marker := fmt.Sprintf("__CB_DONE_%d__", time.Now().UnixNano())
-	// Run in a subshell (...) so variables/cd don't leak across calls, then print marker + exit code.
-	script := fmt.Sprintf("(\n%s\n)\nprintf '\\n%s:%%d\\n' $?\n", code, marker)
+	// Use brace group { ...; } instead of (...) subshell to avoid costly MSYS2 fork() on Windows,
+	// while saving/restoring PWD so directory changes don't leak across calls.
+	script := fmt.Sprintf("_cb_pwd=\"$PWD\"\n{\n%s\n}\n_cb_ec=$?\ncd \"$_cb_pwd\" 2>/dev/null || true\nprintf '\\n%s:%%d\\n' $_cb_ec\n", code, marker)
 
 	type pipeResult struct {
 		out      string
@@ -362,6 +363,10 @@ func (fp *FastPool) spawnWorker(lang string) (*fastWorker, error) {
 		scriptName = "worker.pl"
 		scriptBody = fastPerlWorker
 		cmd = exec.Command("perl", scriptName, fmt.Sprintf("%d", port))
+	case "java":
+		scriptName = "CellBoxJavaWorker.java"
+		scriptBody = fastJavaWorker
+		cmd = exec.Command("java", scriptName, fmt.Sprintf("%d", port))
 	default:
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("unsupported fast worker lang: %s", lang)
@@ -659,5 +664,113 @@ while (my $c = $srv->accept()) {
         print $c "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . length($resp) . "\r\nConnection: close\r\n\r\n$resp";
     }
     close($c);
+}
+`
+
+const fastJavaWorker = `import com.sun.net.httpserver.*;
+import javax.tools.*;
+import java.io.*;
+import java.lang.reflect.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class CellBoxJavaWorker {
+    private static final AtomicInteger SEQ = new AtomicInteger(1);
+
+    public static void main(String[] args) throws Exception {
+        int port = Integer.parseInt(args[0]);
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 16);
+        srv.createContext("/health", ex -> {
+            byte[] b = "ok".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, b.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(b); }
+        });
+        srv.createContext("/exec", ex -> {
+            String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String code = extractCode(body);
+            Path tmp = Files.createTempDirectory("cbj-" + SEQ.getAndIncrement());
+            String stdout = "", stderr = "";
+            int exitCode = 0;
+            PrintStream oldOut = System.out, oldErr = System.err;
+            ByteArrayOutputStream baosOut = new ByteArrayOutputStream();
+            ByteArrayOutputStream baosErr = new ByteArrayOutputStream();
+            try {
+                String clsName = "Main";
+                if (code.contains("public class ")) {
+                    int idx = code.indexOf("public class ") + 13;
+                    int end = idx;
+                    while (end < code.length() && Character.isJavaIdentifierPart(code.charAt(end))) end++;
+                    if (end > idx) clsName = code.substring(idx, end);
+                }
+                Path src = tmp.resolve(clsName + ".java");
+                Files.writeString(src, code, StandardCharsets.UTF_8);
+                JavaCompiler jc = ToolProvider.getSystemJavaCompiler();
+                int rc = jc.run(null, baosOut, baosErr, "-d", tmp.toString(), src.toString());
+                if (rc != 0) {
+                    exitCode = rc;
+                } else {
+                    System.setOut(new PrintStream(baosOut, true, StandardCharsets.UTF_8));
+                    System.setErr(new PrintStream(baosErr, true, StandardCharsets.UTF_8));
+                    try (URLClassLoader cl = new URLClassLoader(new URL[]{tmp.toUri().toURL()})) {
+                        Class<?> c = cl.loadClass(clsName);
+                        Method m = c.getMethod("main", String[].class);
+                        m.invoke(null, (Object) new String[0]);
+                    }
+                }
+            } catch (InvocationTargetException ite) {
+                exitCode = 1;
+                ite.getCause().printStackTrace(new PrintStream(baosErr, true, StandardCharsets.UTF_8));
+            } catch (Throwable t) {
+                exitCode = 1;
+                t.printStackTrace(new PrintStream(baosErr, true, StandardCharsets.UTF_8));
+            } finally {
+                System.setOut(oldOut);
+                System.setErr(oldErr);
+                stdout = baosOut.toString(StandardCharsets.UTF_8);
+                stderr = baosErr.toString(StandardCharsets.UTF_8);
+            }
+            String json = "{\"exit_code\":" + exitCode + ",\"stdout\":" + jsonStr(stdout) + ",\"stderr\":" + jsonStr(stderr) + "}";
+            byte[] resp = json.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(resp); }
+        });
+        srv.start();
+    }
+
+    private static String extractCode(String json) {
+        int k = json.indexOf("\"code\"");
+        if (k < 0) return "";
+        int q1 = json.indexOf('"', json.indexOf(':', k) + 1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = q1 + 1; i < json.length(); i++) {
+            char ch = json.charAt(i);
+            if (ch == '\\' && i + 1 < json.length()) {
+                char nx = json.charAt(++i);
+                if (nx == 'n') sb.append('\n');
+                else if (nx == 'r') sb.append('\r');
+                else if (nx == 't') sb.append('\t');
+                else sb.append(nx);
+            } else if (ch == '"') break;
+            else sb.append(ch);
+        }
+        return sb.toString();
+    }
+
+    private static String jsonStr(String s) {
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') sb.append("\\\"");
+            else if (c == '\\') sb.append("\\\\");
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else sb.append(c);
+        }
+        return sb.append("\"").toString();
+    }
 }
 `

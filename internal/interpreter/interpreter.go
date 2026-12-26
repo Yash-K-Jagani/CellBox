@@ -254,6 +254,42 @@ var languages = map[string]langSpec{
 			return []string{"awk", "-f", p}
 		},
 	},
+	"sed": {
+		canonical: "sed",
+		ext:       ".sed",
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{resolveWinShell("sed"), "-f", p}
+			}
+			return []string{"sed", "-f", p}
+		},
+	},
+	"csharp": {
+		canonical: "csharp",
+		ext:       ".cs",
+		compiled:  true,
+		cmd: func(p string, _ bool) []string {
+			return []string{"dotnet", "script", p}
+		},
+	},
+	"cs": {
+		canonical: "csharp",
+		ext:       ".cs",
+		compiled:  true,
+		cmd: func(p string, _ bool) []string {
+			return []string{"dotnet", "script", p}
+		},
+	},
+	"markdown": {
+		canonical: "markdown",
+		ext:       ".md",
+		inlineCmd: func(c string) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import html,re,sys; s=%q; s=re.sub(r'^### (.+)$',r'<h3>\\1</h3>',s,flags=re.M); s=re.sub(r'^## (.+)$',r'<h2>\\1</h2>',s,flags=re.M); s=re.sub(r'^# (.+)$',r'<h1>\\1</h1>',s,flags=re.M); s=re.sub(r'\\*\\*(.+?)\\*\\*',r'<b>\\1</b>',s); print(s)", c)}
+		},
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import re; s=open(%q).read(); s=re.sub(r'^# (.+)$',r'<h1>\\1</h1>',s,flags=re.M); print(s)", p)}
+		},
+	},
 }
 
 func resolveWinShell(name string) string {
