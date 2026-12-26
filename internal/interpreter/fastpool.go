@@ -87,7 +87,8 @@ func (fp *FastPool) Close() {
 }
 
 func (fp *FastPool) Supports(canonicalLang string) bool {
-	if canonicalLang == "sql" {
+	switch canonicalLang {
+	case "sql", "markdown", "math", "regex", "csv":
 		return true
 	}
 	for _, l := range fp.langs {
@@ -105,9 +106,11 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 	}
 
 	workerLang := canonicalLang
-	isSQL := canonicalLang == "sql"
-	if isSQL {
+	pyMode := ""
+	switch canonicalLang {
+	case "sql", "markdown", "math", "regex", "csv":
 		workerLang = "python"
+		pyMode = canonicalLang
 	}
 
 	w := fp.pop(workerLang)
@@ -132,7 +135,7 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 	payload, _ := json.Marshal(map[string]any{
 		"code": code,
 		"ts":   canonicalLang == "typescript",
-		"sql":  isSQL,
+		"mode": pyMode,
 	})
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/exec", w.port), bytes.NewReader(payload))
 	if err != nil {
@@ -423,7 +426,7 @@ func allocFreePort() (int, error) {
 	return p, nil
 }
 
-const fastPyWorker = `import contextlib, io, json, sqlite3, sys, traceback
+const fastPyWorker = `import contextlib, csv, decimal, io, json, math, re, sqlite3, statistics, sys, traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Handler(BaseHTTPRequestHandler):
@@ -438,9 +441,10 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         code = body.get("code", "")
+        mode = body.get("mode", "")
         out_buf, err_buf = io.StringIO(), io.StringIO()
         exit_code = 0
-        if body.get("sql"):
+        if mode == "sql":
             try:
                 con = sqlite3.connect(":memory:")
                 cur = con.cursor()
@@ -451,11 +455,39 @@ class Handler(BaseHTTPRequestHandler):
                     if cur.description:
                         cols = [d[0] for d in cur.description]
                         last_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-                if last_rows is not None:
-                    out_buf.write(json.dumps(last_rows) + "\n")
-                else:
-                    out_buf.write(json.dumps({"rows_affected": cur.rowcount}) + "\n")
+                out_buf.write(json.dumps(last_rows if last_rows is not None else {"rows_affected": cur.rowcount}) + "\n")
                 con.close()
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "markdown":
+            s = re.sub(r'^### (.+)$', r'<h3>\1</h3>', code, flags=re.M)
+            s = re.sub(r'^## (.+)$', r'<h2>\1</h2>', s, flags=re.M)
+            s = re.sub(r'^# (.+)$', r'<h1>\1</h1>', s, flags=re.M)
+            s = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', s)
+            out_buf.write(s + "\n")
+        elif mode == "math":
+            try:
+                env = {"__builtins__": {}, "math": math, "Decimal": decimal.Decimal, "mean": statistics.mean, "median": statistics.median, "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "pi": math.pi, "e": math.e, "sum": sum, "abs": abs, "round": round, "min": min, "max": max, "pow": pow}
+                val = eval(code.strip(), env, {})
+                out_buf.write(json.dumps({"result": val}) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "regex":
+            try:
+                lines = code.split("\n", 1)
+                pat = lines[0]
+                text = lines[1] if len(lines) > 1 else ""
+                matches = [m.group(0) if not m.groups() else list(m.groups()) for m in re.finditer(pat, text)]
+                out_buf.write(json.dumps({"count": len(matches), "matches": matches}) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "csv":
+            try:
+                rows = list(csv.DictReader(io.StringIO(code.strip())))
+                out_buf.write(json.dumps({"count": len(rows), "rows": rows}) + "\n")
             except Exception as e:
                 exit_code = 1
                 err_buf.write(str(e) + "\n")

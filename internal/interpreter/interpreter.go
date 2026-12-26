@@ -290,6 +290,30 @@ var languages = map[string]langSpec{
 			return []string{"python3", "-c", fmt.Sprintf("import re; s=open(%q).read(); s=re.sub(r'^# (.+)$',r'<h1>\\1</h1>',s,flags=re.M); print(s)", p)}
 		},
 	},
+	"math": {
+		canonical: "math",
+		ext:       ".txt",
+		inlineCmd: func(c string) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json,math; print(json.dumps({'result': eval(%q, {'__builtins__':{},'math':math,'sqrt':math.sqrt,'pi':math.pi})}))", c)}
+		},
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json,math; print(json.dumps({'result': eval(open(%q).read().strip(), {'__builtins__':{},'math':math,'sqrt':math.sqrt,'pi':math.pi})}))", p)}
+		},
+	},
+	"regex": {
+		canonical: "regex",
+		ext:       ".txt",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json,re; lines=open(%q).read().split('\\n',1); m=[x.group(0) for x in re.finditer(lines[0], lines[1] if len(lines)>1 else '')]; print(json.dumps({'count':len(m),'matches':m}))", p)}
+		},
+	},
+	"csv": {
+		canonical: "csv",
+		ext:       ".csv",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import csv,json; rows=list(csv.DictReader(open(%q))); print(json.dumps({'count':len(rows),'rows':rows}))", p)}
+		},
+	},
 }
 
 func resolveWinShell(name string) string {
