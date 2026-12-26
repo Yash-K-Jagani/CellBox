@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,16 +12,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type fastWorker struct {
-	lang string
-	port int
-	dir  string
-	cmd  *exec.Cmd
+	lang   string
+	port   int
+	dir    string
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	mu     sync.Mutex
 }
 
 // FastPool maintains pre-warmed isolated worker processes for sub-10ms code execution.
@@ -40,9 +46,9 @@ func NewFastPool(sizePerLang int) *FastPool {
 		sizePerLang = 2
 	}
 	return &FastPool{
-		idle: make(map[string][]*fastWorker),
-		size: sizePerLang,
-		langs: []string{"python", "javascript", "typescript", "powershell"},
+		idle:  make(map[string][]*fastWorker),
+		size:  sizePerLang,
+		langs: []string{"python", "javascript", "typescript", "powershell", "ruby", "php", "perl", "bash", "sh"},
 		client: &http.Client{
 			Timeout: 60 * time.Second,
 			Transport: &http.Transport{
@@ -81,6 +87,9 @@ func (fp *FastPool) Close() {
 }
 
 func (fp *FastPool) Supports(canonicalLang string) bool {
+	if canonicalLang == "sql" {
+		return true
+	}
 	for _, l := range fp.langs {
 		if l == canonicalLang {
 			return true
@@ -95,10 +104,16 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 		return nil, false, nil
 	}
 
-	w := fp.pop(canonicalLang)
+	workerLang := canonicalLang
+	isSQL := canonicalLang == "sql"
+	if isSQL {
+		workerLang = "python"
+	}
+
+	w := fp.pop(workerLang)
 	if w == nil {
 		// Pool temporarily empty; fall back to standard path while replenishing.
-		fp.replenishAsync(canonicalLang)
+		fp.replenishAsync(workerLang)
 		return nil, false, nil
 	}
 
@@ -106,12 +121,18 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+
+	if workerLang == "bash" || workerLang == "sh" {
+		return fp.runShellPipe(ctx, w, canonicalLang, code, timeout, start)
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	payload, _ := json.Marshal(map[string]any{
 		"code": code,
 		"ts":   canonicalLang == "typescript",
+		"sql":  isSQL,
 	})
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/exec", w.port), bytes.NewReader(payload))
 	if err != nil {
@@ -164,6 +185,67 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 	}, true, nil
 }
 
+func (fp *FastPool) runShellPipe(ctx context.Context, w *fastWorker, lang, code string, timeout time.Duration, start time.Time) (*CodeResult, bool, error) {
+	marker := fmt.Sprintf("__CB_DONE_%d__", time.Now().UnixNano())
+	// Run in a subshell (...) so variables/cd don't leak across calls, then print marker + exit code.
+	script := fmt.Sprintf("(\n%s\n)\nprintf '\\n%s:%%d\\n' $?\n", code, marker)
+
+	type pipeResult struct {
+		out      string
+		exitCode int
+		err      error
+	}
+	ch := make(chan pipeResult, 1)
+	go func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if _, err := io.WriteString(w.stdin, script); err != nil {
+			ch <- pipeResult{err: err}
+			return
+		}
+		var buf strings.Builder
+		for {
+			line, err := w.stdout.ReadString('\n')
+			if strings.HasPrefix(line, marker+":") {
+				codeStr := strings.TrimSpace(strings.TrimPrefix(line, marker+":"))
+				ec, _ := strconv.Atoi(codeStr)
+				ch <- pipeResult{out: strings.TrimSuffix(buf.String(), "\n"), exitCode: ec}
+				return
+			}
+			buf.WriteString(line)
+			if err != nil {
+				ch <- pipeResult{err: err}
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		go fp.killWorker(w)
+		fp.replenishAsync(lang)
+		return &CodeResult{SandboxID: "fast-" + lang, Language: lang, ExitCode: -1, Duration: time.Since(start), TimedOut: true}, true, nil
+	case <-time.After(timeout):
+		go fp.killWorker(w)
+		fp.replenishAsync(lang)
+		return &CodeResult{SandboxID: "fast-" + lang, Language: lang, ExitCode: -1, Duration: time.Since(start), TimedOut: true}, true, nil
+	case r := <-ch:
+		if r.err != nil {
+			go fp.killWorker(w)
+			fp.replenishAsync(lang)
+			return nil, false, nil
+		}
+		fp.pushOrKill(w)
+		return &CodeResult{
+			SandboxID: "fast-" + lang,
+			Language:  lang,
+			ExitCode:  r.exitCode,
+			Stdout:    r.out,
+			Duration:  time.Since(start),
+		}, true, nil
+	}
+}
+
 func (fp *FastPool) pop(lang string) *fastWorker {
 	fp.mu.Lock()
 	defer fp.mu.Unlock()
@@ -211,6 +293,42 @@ func (fp *FastPool) spawnWorker(lang string) (*fastWorker, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	if lang == "bash" || lang == "sh" {
+		bin := lang
+		if runtime.GOOS == "windows" {
+			bin = resolveWinShell(lang)
+		}
+		var args []string
+		if lang == "bash" {
+			args = []string{"--norc", "--noprofile"}
+		}
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = dir
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+		stdoutPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+		cmd.Stderr = cmd.Stdout
+		if err := cmd.Start(); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+		return &fastWorker{
+			lang:   lang,
+			dir:    dir,
+			cmd:    cmd,
+			stdin:  stdin,
+			stdout: bufio.NewReader(stdoutPipe),
+		}, nil
+	}
+
 	port, err := allocFreePort()
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -232,6 +350,18 @@ func (fp *FastPool) spawnWorker(lang string) (*fastWorker, error) {
 		scriptName = "worker.ps1"
 		scriptBody = fastPwshWorker
 		cmd = exec.Command("pwsh", "-NoProfile", "-NonInteractive", "-File", scriptName, fmt.Sprintf("%d", port))
+	case "ruby":
+		scriptName = "worker.rb"
+		scriptBody = fastRubyWorker
+		cmd = exec.Command("ruby", scriptName, fmt.Sprintf("%d", port))
+	case "php":
+		scriptName = "worker.php"
+		scriptBody = fastPHPWorker
+		cmd = exec.Command("php", "-S", fmt.Sprintf("127.0.0.1:%d", port), scriptName)
+	case "perl":
+		scriptName = "worker.pl"
+		scriptBody = fastPerlWorker
+		cmd = exec.Command("perl", scriptName, fmt.Sprintf("%d", port))
 	default:
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("unsupported fast worker lang: %s", lang)
@@ -288,7 +418,7 @@ func allocFreePort() (int, error) {
 	return p, nil
 }
 
-const fastPyWorker = `import contextlib, io, json, sys, traceback
+const fastPyWorker = `import contextlib, io, json, sqlite3, sys, traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Handler(BaseHTTPRequestHandler):
@@ -305,15 +435,35 @@ class Handler(BaseHTTPRequestHandler):
         code = body.get("code", "")
         out_buf, err_buf = io.StringIO(), io.StringIO()
         exit_code = 0
-        ns = {"__name__": "__main__"}
-        try:
-            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-                exec(compile(code, "<cellbox>", "exec"), ns)
-        except SystemExit as e:
-            exit_code = int(e.code) if isinstance(e.code, int) else (1 if e.code else 0)
-        except Exception:
-            exit_code = 1
-            err_buf.write(traceback.format_exc())
+        if body.get("sql"):
+            try:
+                con = sqlite3.connect(":memory:")
+                cur = con.cursor()
+                stmts = [s.strip() for s in code.split(";") if s.strip()]
+                last_rows = None
+                for st in stmts:
+                    cur.execute(st)
+                    if cur.description:
+                        cols = [d[0] for d in cur.description]
+                        last_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+                if last_rows is not None:
+                    out_buf.write(json.dumps(last_rows) + "\n")
+                else:
+                    out_buf.write(json.dumps({"rows_affected": cur.rowcount}) + "\n")
+                con.close()
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        else:
+            ns = {"__name__": "__main__"}
+            try:
+                with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                    exec(compile(code, "<cellbox>", "exec"), ns)
+            except SystemExit as e:
+                exit_code = int(e.code) if isinstance(e.code, int) else (1 if e.code else 0)
+            except Exception:
+                exit_code = 1
+                err_buf.write(traceback.format_exc())
         resp = json.dumps({"exit_code": exit_code, "stdout": out_buf.getvalue(), "stderr": err_buf.getvalue()}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -408,3 +558,106 @@ while ($listener.IsListening) {
 }
 `
 var _ = strings.TrimSpace
+
+const fastRubyWorker = `require 'socket'
+require 'json'
+require 'stringio'
+
+server = TCPServer.new('127.0.0.1', ARGV[0].to_i)
+loop do
+  client = server.accept
+  begin
+    req_line = client.gets
+    next unless req_line
+    len = 0
+    while (line = client.gets) && line != "\r\n"
+      len = $1.to_i if line =~ /^Content-Length:\s*(\d+)/i
+    end
+    if req_line.start_with?('GET')
+      client.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+    else
+      raw = len > 0 ? client.read(len) : '{}'
+      code = JSON.parse(raw)['code'].to_s
+      old_out, old_err = $stdout, $stderr
+      out_io, err_io = StringIO.new, StringIO.new
+      $stdout, $stderr = out_io, err_io
+      exit_code = 0
+      begin
+        Object.new.instance_eval(code)
+      rescue SystemExit => e
+        exit_code = e.status
+      rescue Exception => e
+        exit_code = 1
+        err_io.puts "#{e.class}: #{e.message}"
+      ensure
+        $stdout, $stderr = old_out, old_err
+      end
+      payload = JSON.generate({ exit_code: exit_code, stdout: out_io.string, stderr: err_io.string })
+      client.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{payload.bytesize}\r\nConnection: close\r\n\r\n#{payload}")
+    end
+  ensure
+    client.close
+  end
+end
+`
+
+const fastPHPWorker = `<?php
+if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+    echo "ok";
+    exit;
+}
+$body = json_decode(file_get_contents('php://input'), true);
+$code = $body['code'] ?? '';
+$code = preg_replace('/^\s*<\?php\s*/i', '', $code);
+ob_start();
+$exit_code = 0;
+$stderr = '';
+try {
+    eval($code);
+} catch (Throwable $e) {
+    $exit_code = 1;
+    $stderr = $e->getMessage() . "\n";
+}
+$stdout = ob_get_clean();
+header('Content-Type: application/json');
+echo json_encode(['exit_code' => $exit_code, 'stdout' => $stdout, 'stderr' => $stderr]);
+`
+
+const fastPerlWorker = `use strict;
+use warnings;
+use IO::Socket::INET;
+use JSON::PP qw(decode_json encode_json);
+
+my $srv = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => $ARGV[0], Listen => 16, Reuse => 1) or die $!;
+while (my $c = $srv->accept()) {
+    my $req = <$c>;
+    if (!$req) { close($c); next; }
+    my $len = 0;
+    while (my $h = <$c>) {
+        last if $h eq "\r\n";
+        $len = $1 if $h =~ /^Content-Length:\s*(\d+)/i;
+    }
+    if ($req =~ /^GET/) {
+        print $c "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    } else {
+        my $raw = '';
+        read($c, $raw, $len) if $len > 0;
+        my $data = eval { decode_json($raw) } || {};
+        my $code = $data->{code} || '';
+        my $out = '';
+        my $err = '';
+        my $exit_code = 0;
+        {
+            open my $fh, '>', \$out;
+            my $old = select($fh);
+            eval("package CellBoxSandbox;\n$code");
+            select($old);
+            close $fh;
+            if ($@) { $exit_code = 1; $err = "$@"; }
+        }
+        my $resp = encode_json({ exit_code => $exit_code, stdout => $out, stderr => $err });
+        print $c "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . length($resp) . "\r\nConnection: close\r\n\r\n$resp";
+    }
+    close($c);
+}
+`

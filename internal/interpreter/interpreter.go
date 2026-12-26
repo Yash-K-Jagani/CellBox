@@ -230,12 +230,38 @@ var languages = map[string]langSpec{
 			return []string{"/bin/sh", p}
 		},
 	},
+	"sql": {
+		canonical: "sql",
+		ext:       ".sql",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import sqlite3,json,sys; con=sqlite3.connect(':memory:'); cur=con.cursor(); code=open(%q).read(); stmts=[s.strip() for s in code.split(';') if s.strip()]; last=None\nfor st in stmts:\n cur.execute(st)\n if cur.description: last=[dict(zip([d[0] for d in cur.description], r)) for r in cur.fetchall()]\nprint(json.dumps(last if last is not None else {'rows_affected': cur.rowcount}))", p)}
+		},
+	},
+	"sqlite": {
+		canonical: "sql",
+		ext:       ".sql",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import sqlite3,json,sys; con=sqlite3.connect(':memory:'); cur=con.cursor(); code=open(%q).read(); stmts=[s.strip() for s in code.split(';') if s.strip()]; last=None\nfor st in stmts:\n cur.execute(st)\n if cur.description: last=[dict(zip([d[0] for d in cur.description], r)) for r in cur.fetchall()]\nprint(json.dumps(last if last is not None else {'rows_affected': cur.rowcount}))", p)}
+		},
+	},
+	"awk": {
+		canonical: "awk",
+		ext:       ".awk",
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{resolveWinShell("awk"), "-f", p}
+			}
+			return []string{"awk", "-f", p}
+		},
+	},
 }
 
 func resolveWinShell(name string) string {
-	gitBin := `C:\Program Files\Git\bin\` + name + ".exe"
-	if _, err := os.Stat(gitBin); err == nil {
-		return gitBin
+	for _, dir := range []string{`C:\Program Files\Git\bin\`, `C:\Program Files\Git\usr\bin\`} {
+		p := dir + name + ".exe"
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
 	if p, err := exec.LookPath(name); err == nil {
 		return p
@@ -267,9 +293,10 @@ func SupportedLanguages() []LanguageInfo {
 
 // Runner executes code snippets inside sandboxes (ephemeral or persistent).
 type Runner struct {
-	mgr      *sandbox.Manager
-	pool     *pool.Pool
-	fastPool *FastPool
+	mgr          *sandbox.Manager
+	pool         *pool.Pool
+	fastPool     *FastPool
+	compileCache *CompileCache
 }
 
 // NewRunner creates a code interpreter Runner. pool may be nil.
@@ -280,6 +307,11 @@ func NewRunner(mgr *sandbox.Manager, p *pool.Pool) *Runner {
 // SetFastPool attaches a pre-warmed worker pool for sub-10ms ephemeral execution.
 func (r *Runner) SetFastPool(fp *FastPool) {
 	r.fastPool = fp
+}
+
+// SetCompileCache attaches a content-addressed binary cache for compiled languages.
+func (r *Runner) SetCompileCache(cc *CompileCache) {
+	r.compileCache = cc
 }
 
 // Run executes a code snippet and returns structured output.
@@ -295,9 +327,16 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 
 	sbID := req.SandboxID
 	ephemeral := sbID == ""
-	if ephemeral && r.fastPool != nil && r.mgr.Driver().Name() == "local" {
-		if res, handled, err := r.fastPool.Run(ctx, spec.canonical, req.Code, req.Timeout); handled {
-			return res, err
+	if ephemeral && r.mgr.Driver().Name() == "local" {
+		if r.fastPool != nil {
+			if res, handled, err := r.fastPool.Run(ctx, spec.canonical, req.Code, req.Timeout); handled {
+				return res, err
+			}
+		}
+		if r.compileCache != nil {
+			if res, handled, err := r.compileCache.Run(ctx, spec.canonical, req.Code, req.Timeout); handled {
+				return res, err
+			}
 		}
 	}
 	if ephemeral {

@@ -359,6 +359,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 		fp.Start()
 		defer fp.Close()
 		runner.SetFastPool(fp)
+		runner.SetCompileCache(interpreter.NewCompileCache())
 	}
 	snaps := snapshot.NewManager(mgr, *snapDir)
 	srv := api.NewServer(mgr, p, runner, snaps)
@@ -427,6 +428,7 @@ func cmdMCP(ctx context.Context, args []string) {
 		fp.Start()
 		defer fp.Close()
 		runner.SetFastPool(fp)
+		runner.SetCompileCache(interpreter.NewCompileCache())
 	}
 	snaps := snapshot.NewManager(mgr, *snapDir)
 	mcpSrv := mcp.NewServer(mgr, p, runner, snaps)
