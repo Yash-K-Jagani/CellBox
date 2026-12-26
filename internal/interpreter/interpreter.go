@@ -3,6 +3,8 @@ package interpreter
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"runtime"
 	"sort"
 	"strings"
@@ -211,13 +213,34 @@ var languages = map[string]langSpec{
 	"bash": {
 		canonical: "bash",
 		ext:       ".sh",
-		cmd:       func(p string, _ bool) []string { return []string{"bash", p} },
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{resolveWinShell("bash"), p}
+			}
+			return []string{"bash", p}
+		},
 	},
 	"sh": {
 		canonical: "sh",
 		ext:       ".sh",
-		cmd:       func(p string, _ bool) []string { return []string{"/bin/sh", p} },
+		cmd: func(p string, isWinLocal bool) []string {
+			if isWinLocal {
+				return []string{resolveWinShell("sh"), p}
+			}
+			return []string{"/bin/sh", p}
+		},
 	},
+}
+
+func resolveWinShell(name string) string {
+	gitBin := `C:\Program Files\Git\bin\` + name + ".exe"
+	if _, err := os.Stat(gitBin); err == nil {
+		return gitBin
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	return name
 }
 
 // SupportedLanguages returns metadata for all supported interpreter languages.
