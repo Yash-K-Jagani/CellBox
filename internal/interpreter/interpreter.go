@@ -314,6 +314,41 @@ var languages = map[string]langSpec{
 			return []string{"python3", "-c", fmt.Sprintf("import csv,json; rows=list(csv.DictReader(open(%q))); print(json.dumps({'count':len(rows),'rows':rows}))", p)}
 		},
 	},
+	"json": {
+		canonical: "json",
+		ext:       ".json",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json; print(json.dumps(json.load(open(%q)), indent=2))", p)}
+		},
+	},
+	"jq": {
+		canonical: "json",
+		ext:       ".json",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json; print(json.dumps(json.load(open(%q)), indent=2))", p)}
+		},
+	},
+	"toml": {
+		canonical: "toml",
+		ext:       ".toml",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json,tomllib; print(json.dumps(tomllib.load(open(%q,'rb')), indent=2))", p)}
+		},
+	},
+	"xml": {
+		canonical: "xml",
+		ext:       ".xml",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import xml.etree.ElementTree as ET; print(ET.parse(%q).getroot().tag)", p)}
+		},
+	},
+	"diff": {
+		canonical: "diff",
+		ext:       ".txt",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import difflib; parts=open(%q).read().split('---CELLBOX_DIFF---',1); print(''.join(difflib.unified_diff(parts[0].splitlines(True), (parts[1] if len(parts)>1 else '').splitlines(True), 'a', 'b')))", p)}
+		},
+	},
 }
 
 func resolveWinShell(name string) string {

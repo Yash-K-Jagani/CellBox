@@ -88,7 +88,7 @@ func (fp *FastPool) Close() {
 
 func (fp *FastPool) Supports(canonicalLang string) bool {
 	switch canonicalLang {
-	case "sql", "markdown", "math", "regex", "csv":
+	case "sql", "markdown", "math", "regex", "csv", "json", "xml", "toml", "diff":
 		return true
 	}
 	for _, l := range fp.langs {
@@ -108,7 +108,7 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 	workerLang := canonicalLang
 	pyMode := ""
 	switch canonicalLang {
-	case "sql", "markdown", "math", "regex", "csv":
+	case "sql", "markdown", "math", "regex", "csv", "json", "xml", "toml", "diff":
 		workerLang = "python"
 		pyMode = canonicalLang
 	}
@@ -426,7 +426,7 @@ func allocFreePort() (int, error) {
 	return p, nil
 }
 
-const fastPyWorker = `import contextlib, csv, decimal, io, json, math, re, sqlite3, statistics, sys, traceback
+const fastPyWorker = `import contextlib, csv, decimal, difflib, io, json, math, re, sqlite3, statistics, sys, tomllib, traceback, xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Handler(BaseHTTPRequestHandler):
@@ -488,6 +488,55 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 rows = list(csv.DictReader(io.StringIO(code.strip())))
                 out_buf.write(json.dumps({"count": len(rows), "rows": rows}) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "json":
+            try:
+                lines = code.strip().split("\n", 1)
+                if len(lines) == 2 and not lines[0].lstrip().startswith(("{", "[")):
+                    q, raw = lines[0].strip(), lines[1]
+                else:
+                    q, raw = ".", code
+                obj = json.loads(raw)
+                if q not in ("", "."):
+                    for part in [p for p in q.strip(".").split(".") if p]:
+                        if "[" in part and part.endswith("]"):
+                            k, idx = part[:-1].split("[", 1)
+                            if k: obj = obj[k]
+                            obj = obj[int(idx)]
+                        else:
+                            obj = obj[int(part)] if isinstance(obj, list) else obj[part]
+                out_buf.write(json.dumps(obj, indent=2) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "toml":
+            try:
+                out_buf.write(json.dumps(tomllib.loads(code), indent=2) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "xml":
+            try:
+                def elem_to_dict(el):
+                    d = {"tag": el.tag}
+                    if el.attrib: d["attrib"] = dict(el.attrib)
+                    txt = (el.text or "").strip()
+                    if txt: d["text"] = txt
+                    children = [elem_to_dict(c) for c in el]
+                    if children: d["children"] = children
+                    return d
+                out_buf.write(json.dumps(elem_to_dict(ET.fromstring(code.strip())), indent=2) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "diff":
+            try:
+                parts = code.split("---CELLBOX_DIFF---", 1)
+                a = parts[0].splitlines(keepends=True)
+                b = (parts[1] if len(parts) > 1 else "").splitlines(keepends=True)
+                out_buf.write("".join(difflib.unified_diff(a, b, fromfile="a", tofile="b")))
             except Exception as e:
                 exit_code = 1
                 err_buf.write(str(e) + "\n")
