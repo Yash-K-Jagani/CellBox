@@ -19,6 +19,7 @@ import (
 	"cellbox/internal/cluster"
 	"cellbox/internal/driver/docker"
 	"cellbox/internal/driver/local"
+	"cellbox/internal/driver/osbox"
 	"cellbox/internal/eval"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/mcp"
@@ -160,8 +161,10 @@ func newDriver(name, image string) (sandbox.Driver, func() error, error) {
 		return drv, drv.Close, nil
 	case "local":
 		return local.NewDriver(), func() error { return nil }, nil
+	case "os", "osbox":
+		return osbox.NewDriver(), func() error { return nil }, nil
 	default:
-		return nil, nil, fmt.Errorf("unknown driver %q (supported: docker, local)", name)
+		return nil, nil, fmt.Errorf("unknown driver %q (supported: docker, local, os)", name)
 	}
 }
 

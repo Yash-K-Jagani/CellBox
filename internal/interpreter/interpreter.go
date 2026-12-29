@@ -463,7 +463,8 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 		code = spec.prepCode(code)
 	}
 
-	isWinLocal := runtime.GOOS == "windows" && r.mgr.Driver().Name() == "local"
+	drvName := r.mgr.Driver().Name()
+	isWinLocal := runtime.GOOS == "windows" && (drvName == "local" || drvName == "osbox")
 	var cmd []string
 	if spec.inlineCmd != nil && len(code) <= 4096 && !strings.ContainsRune(code, 0) {
 		cmd = spec.inlineCmd(code)
