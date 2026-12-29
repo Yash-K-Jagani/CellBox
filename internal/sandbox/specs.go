@@ -62,11 +62,70 @@ var builtinSpecs = map[string]Spec{
 		TTL:            30 * time.Minute,
 		ReadOnlyRootfs: false,
 	},
+	"data-science": {
+		Name:           "data-science",
+		Description:    "Python data & ML spec (2048MB RAM, 2.0 CPU, PyPI allowlist)",
+		Profile:        ProfilePython,
+		Limits:         ResourceLimits{MemoryMB: 2048, CPUs: 2.0, PIDsLimit: 256},
+		NetworkMode:    NetworkAllowlist,
+		AllowedDomains: []string{"pypi.org", "files.pythonhosted.org"},
+		TTL:            45 * time.Minute,
+		ReadOnlyRootfs: true,
+	},
+	"systems-cpp-rust": {
+		Name:           "systems-cpp-rust",
+		Description:    "High-CPU compiled toolchain spec for C, C++, Rust, and Go (2048MB RAM, 4.0 CPU)",
+		Profile:        ProfileCoding,
+		Limits:         ResourceLimits{MemoryMB: 2048, CPUs: 4.0, PIDsLimit: 256},
+		NetworkMode:    NetworkNone,
+		TTL:            30 * time.Minute,
+		ReadOnlyRootfs: true,
+	},
+	"security-audit": {
+		Name:           "security-audit",
+		Description:    "Locked-down offline security analysis spec (512MB RAM, 64 PIDs, zero network)",
+		Profile:        ProfileCoding,
+		Limits:         ResourceLimits{MemoryMB: 512, CPUs: 1.0, PIDsLimit: 64},
+		NetworkMode:    NetworkNone,
+		TTL:            15 * time.Minute,
+		ReadOnlyRootfs: true,
+	},
+	"web-scraper": {
+		Name:           "web-scraper",
+		Description:    "Isolated web-fetch & Playwright scraping spec (1536MB RAM, 2.0 CPU)",
+		Profile:        ProfileNode,
+		Limits:         ResourceLimits{MemoryMB: 1536, CPUs: 2.0, PIDsLimit: 256},
+		NetworkMode:    NetworkBridge,
+		TTL:            20 * time.Minute,
+		ReadOnlyRootfs: false,
+	},
+	"sql-analytics": {
+		Name:           "sql-analytics",
+		Description:    "Offline SQLite, CSV, JSON, and TOML analytics spec (1024MB RAM, 2.0 CPU)",
+		Profile:        ProfilePython,
+		Limits:         ResourceLimits{MemoryMB: 1024, CPUs: 2.0, PIDsLimit: 64},
+		NetworkMode:    NetworkNone,
+		TTL:            20 * time.Minute,
+		ReadOnlyRootfs: true,
+	},
+	"ci-runner": {
+		Name:           "ci-runner",
+		Description:    "Multi-language CI/CD test runner spec (2048MB RAM, 4.0 CPU, GitHub/PyPI/npm allowlist)",
+		Profile:        ProfileCoding,
+		Limits:         ResourceLimits{MemoryMB: 2048, CPUs: 4.0, PIDsLimit: 256},
+		NetworkMode:    NetworkAllowlist,
+		AllowedDomains: []string{"github.com", "*.githubusercontent.com", "pypi.org", "registry.npmjs.org"},
+		TTL:            45 * time.Minute,
+		ReadOnlyRootfs: true,
+	},
 }
 
 // ListSpecs returns all built-in CellBox specs.
 func ListSpecs() []Spec {
-	order := []string{"coding", "python-dev", "node-dev", "strict-interpreter", "browser"}
+	order := []string{
+		"coding", "python-dev", "node-dev", "strict-interpreter", "browser",
+		"data-science", "systems-cpp-rust", "security-audit", "web-scraper", "sql-analytics", "ci-runner",
+	}
 	out := make([]Spec, 0, len(order))
 	for _, name := range order {
 		if sp, ok := builtinSpecs[name]; ok {

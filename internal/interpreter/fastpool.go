@@ -88,7 +88,7 @@ func (fp *FastPool) Close() {
 
 func (fp *FastPool) Supports(canonicalLang string) bool {
 	switch canonicalLang {
-	case "sql", "markdown", "math", "regex", "csv", "json", "xml", "toml", "diff":
+	case "sql", "markdown", "math", "regex", "csv", "json", "xml", "toml", "diff", "ini", "crypto", "html":
 		return true
 	}
 	for _, l := range fp.langs {
@@ -108,7 +108,7 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 	workerLang := canonicalLang
 	pyMode := ""
 	switch canonicalLang {
-	case "sql", "markdown", "math", "regex", "csv", "json", "xml", "toml", "diff":
+	case "sql", "markdown", "math", "regex", "csv", "json", "xml", "toml", "diff", "ini", "crypto", "html":
 		workerLang = "python"
 		pyMode = canonicalLang
 	}
@@ -426,7 +426,7 @@ func allocFreePort() (int, error) {
 	return p, nil
 }
 
-const fastPyWorker = `import contextlib, csv, decimal, difflib, io, json, math, re, sqlite3, statistics, sys, tomllib, traceback, xml.etree.ElementTree as ET
+const fastPyWorker = `import base64, configparser, contextlib, csv, decimal, difflib, hashlib, html, io, json, math, re, sqlite3, statistics, sys, tomllib, traceback, xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Handler(BaseHTTPRequestHandler):
@@ -537,6 +537,37 @@ class Handler(BaseHTTPRequestHandler):
                 a = parts[0].splitlines(keepends=True)
                 b = (parts[1] if len(parts) > 1 else "").splitlines(keepends=True)
                 out_buf.write("".join(difflib.unified_diff(a, b, fromfile="a", tofile="b")))
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "ini":
+            try:
+                cp = configparser.ConfigParser()
+                cp.read_string(code)
+                out_buf.write(json.dumps({s: dict(cp[s]) for s in cp.sections()}, indent=2) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "crypto":
+            try:
+                lines = code.strip().split("\n", 1)
+                op = lines[0].strip().lower()
+                data = (lines[1] if len(lines) > 1 else "").encode("utf-8")
+                if op == "sha256": res = hashlib.sha256(data).hexdigest()
+                elif op == "sha512": res = hashlib.sha512(data).hexdigest()
+                elif op == "md5": res = hashlib.md5(data).hexdigest()
+                elif op == "b64encode": res = base64.b64encode(data).decode("ascii")
+                elif op == "b64decode": res = base64.b64decode(data).decode("utf-8", errors="replace")
+                else: raise ValueError("unsupported op: " + op)
+                out_buf.write(json.dumps({"op": op, "result": res}) + "\n")
+            except Exception as e:
+                exit_code = 1
+                err_buf.write(str(e) + "\n")
+        elif mode == "html":
+            try:
+                cleaned = re.sub(r'(?is)<script.*?>.*?</script>', '', code)
+                cleaned = re.sub(r'(?i)\son\w+\s*=\s*(".*?"|\'.*?\'|[^\s>]+)', '', cleaned)
+                out_buf.write(cleaned.strip() + "\n")
             except Exception as e:
                 exit_code = 1
                 err_buf.write(str(e) + "\n")

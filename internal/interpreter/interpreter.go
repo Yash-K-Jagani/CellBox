@@ -349,6 +349,27 @@ var languages = map[string]langSpec{
 			return []string{"python3", "-c", fmt.Sprintf("import difflib; parts=open(%q).read().split('---CELLBOX_DIFF---',1); print(''.join(difflib.unified_diff(parts[0].splitlines(True), (parts[1] if len(parts)>1 else '').splitlines(True), 'a', 'b')))", p)}
 		},
 	},
+	"ini": {
+		canonical: "ini",
+		ext:       ".ini",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import configparser,json; cp=configparser.ConfigParser(); cp.read(%q); print(json.dumps({s:dict(cp[s]) for s in cp.sections()}, indent=2))", p)}
+		},
+	},
+	"crypto": {
+		canonical: "crypto",
+		ext:       ".txt",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import hashlib,json; lines=open(%q).read().split('\\n',1); print(json.dumps({'sha256':hashlib.sha256((lines[1] if len(lines)>1 else '').encode()).hexdigest()}))", p)}
+		},
+	},
+	"html": {
+		canonical: "html",
+		ext:       ".html",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import re; print(re.sub(r'(?is)<script.*?>.*?</script>','',open(%q).read()).strip())", p)}
+		},
+	},
 }
 
 func resolveWinShell(name string) string {
@@ -422,7 +443,8 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 
 	sbID := req.SandboxID
 	ephemeral := sbID == ""
-	if ephemeral && r.mgr.Driver().Name() == "local" {
+	drvName := r.mgr.Driver().Name()
+	if ephemeral && (drvName == "local" || drvName == "osbox") {
 		if r.fastPool != nil {
 			if res, handled, err := r.fastPool.Run(ctx, spec.canonical, req.Code, req.Timeout); handled {
 				return res, err
@@ -463,7 +485,6 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 		code = spec.prepCode(code)
 	}
 
-	drvName := r.mgr.Driver().Name()
 	isWinLocal := runtime.GOOS == "windows" && (drvName == "local" || drvName == "osbox")
 	var cmd []string
 	if spec.inlineCmd != nil && len(code) <= 4096 && !strings.ContainsRune(code, 0) {

@@ -187,6 +187,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/cluster/workers", s.handleRegisterWorker)
 	s.mux.HandleFunc("GET /v1/cluster/workers", s.handleListWorkers)
 	s.mux.HandleFunc("GET /v1/cluster/summary", s.handleClusterSummary)
+	s.mux.HandleFunc("POST /v1/cluster/fanout", s.handleClusterFanout)
+	s.mux.HandleFunc("GET /v1/cluster/sandboxes", s.handleClusterListSandboxes)
+	s.mux.HandleFunc("DELETE /v1/cluster/sandboxes", s.handleClusterDestroyAll)
 	s.mux.HandleFunc("GET /v1/usage", s.handleListUsage)
 	s.mux.HandleFunc("GET /v1/usage/{tenantId}", s.handleGetUsage)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
@@ -472,6 +475,153 @@ func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClusterSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.cluster.Summary(2*time.Minute))
+}
+
+func (s *Server) handleClusterListSandboxes(w http.ResponseWriter, r *http.Request) {
+	type clusterSB struct {
+		sandbox.Sandbox
+		WorkerID string `json:"worker_id"`
+	}
+	var all []clusterSB
+	for _, sb := range s.mgr.List() {
+		all = append(all, clusterSB{Sandbox: *sb, WorkerID: "master"})
+	}
+	workers := s.cluster.List(2 * time.Minute)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	cli := &http.Client{Timeout: 5 * time.Second}
+	for _, wk := range workers {
+		wg.Add(1)
+		go func(node cluster.WorkerNode) {
+			defer wg.Done()
+			resp, err := cli.Get(strings.TrimRight(node.Addr, "/") + "/v1/sandboxes")
+			if err != nil {
+				return
+			}
+			defer resp.Body.Close()
+			var body struct {
+				Sandboxes []sandbox.Sandbox `json:"sandboxes"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
+				mu.Lock()
+				for _, sb := range body.Sandboxes {
+					all = append(all, clusterSB{Sandbox: sb, WorkerID: node.ID})
+				}
+				mu.Unlock()
+			}
+		}(wk)
+	}
+	wg.Wait()
+	writeJSON(w, http.StatusOK, map[string]any{"total": len(all), "sandboxes": all})
+}
+
+func (s *Server) handleClusterDestroyAll(w http.ResponseWriter, r *http.Request) {
+	_ = s.mgr.DestroyAll(r.Context())
+	workers := s.cluster.List(2 * time.Minute)
+	cli := &http.Client{Timeout: 10 * time.Second}
+	var wg sync.WaitGroup
+	for _, wk := range workers {
+		wg.Add(1)
+		go func(node cluster.WorkerNode) {
+			defer wg.Done()
+			resp, err := cli.Get(strings.TrimRight(node.Addr, "/") + "/v1/sandboxes")
+			if err != nil {
+				return
+			}
+			var body struct {
+				Sandboxes []sandbox.Sandbox `json:"sandboxes"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			_ = resp.Body.Close()
+			for _, sb := range body.Sandboxes {
+				req, _ := http.NewRequestWithContext(r.Context(), http.MethodDelete, strings.TrimRight(node.Addr, "/")+"/v1/sandboxes/"+sb.ID, nil)
+				if dr, dErr := cli.Do(req); dErr == nil {
+					_ = dr.Body.Close()
+				}
+				s.router.Unbind(sb.ID)
+			}
+		}(wk)
+	}
+	wg.Wait()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "destroyed_all"})
+}
+
+func (s *Server) handleClusterFanout(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Count    int    `json:"count"`
+		Spec     string `json:"spec,omitempty"`
+		Shell    string `json:"shell,omitempty"`
+		Language string `json:"language,omitempty"`
+		Code     string `json:"code,omitempty"`
+		Region   string `json:"region,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Count <= 0 {
+		req.Count = 2
+	}
+	if req.Count > 32 {
+		req.Count = 32
+	}
+
+	type fanoutItem struct {
+		Index     int    `json:"index"`
+		SandboxID string `json:"sandbox_id"`
+		ExitCode  int    `json:"exit_code"`
+		Stdout    string `json:"stdout"`
+		Stderr    string `json:"stderr,omitempty"`
+		Error     string `json:"error,omitempty"`
+	}
+
+	start := time.Now()
+	results := make([]fanoutItem, req.Count)
+	var wg sync.WaitGroup
+	for i := 0; i < req.Count; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if req.Code != "" && req.Language != "" {
+				res, err := s.runner.Run(r.Context(), interpreter.CodeRequest{
+					Language: req.Language,
+					Code:     req.Code,
+				})
+				if err != nil {
+					results[idx] = fanoutItem{Index: idx, ExitCode: -1, Error: err.Error()}
+					return
+				}
+				results[idx] = fanoutItem{Index: idx, SandboxID: res.SandboxID, ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr}
+				return
+			}
+			sb, err := s.mgr.Create(r.Context(), sandbox.SandboxConfig{Spec: req.Spec, Region: req.Region})
+			if err != nil {
+				results[idx] = fanoutItem{Index: idx, ExitCode: -1, Error: err.Error()}
+				return
+			}
+			defer func() { _ = s.mgr.Destroy(context.Background(), sb.ID) }()
+			res, err := s.mgr.Exec(r.Context(), sb.ID, sandbox.ExecRequest{Shell: req.Shell})
+			if err != nil {
+				results[idx] = fanoutItem{Index: idx, SandboxID: sb.ID, ExitCode: -1, Error: err.Error()}
+				return
+			}
+			results[idx] = fanoutItem{Index: idx, SandboxID: sb.ID, ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr}
+		}(i)
+	}
+	wg.Wait()
+
+	succeeded := 0
+	for _, it := range results {
+		if it.ExitCode == 0 && it.Error == "" {
+			succeeded++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":       req.Count,
+		"succeeded":   succeeded,
+		"duration_ms": time.Since(start).Milliseconds(),
+		"results":     results,
+	})
 }
 
 func (s *Server) handleListUsage(w http.ResponseWriter, r *http.Request) {

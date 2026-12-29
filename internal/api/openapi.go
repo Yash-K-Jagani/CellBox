@@ -45,6 +45,8 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 			"/v1/proxy/ca.crt":                       map[string]any{"get": map[string]any{"summary": "Download proxy CA certificate"}},
 			"/v1/cluster/workers":                    map[string]any{"get": map[string]any{"summary": "List cluster workers"}, "post": map[string]any{"summary": "Register cluster worker"}},
 			"/v1/cluster/summary":                    map[string]any{"get": map[string]any{"summary": "Cluster capacity summary"}},
+			"/v1/cluster/fanout":                     map[string]any{"post": map[string]any{"summary": "Run command/code across N parallel sandboxes"}},
+			"/v1/cluster/sandboxes":                  map[string]any{"get": map[string]any{"summary": "List sandboxes across all cluster nodes"}, "delete": map[string]any{"summary": "Destroy all sandboxes across cluster"}},
 			"/v1/usage":                              map[string]any{"get": map[string]any{"summary": "List tenant usage metering"}},
 			"/v1/usage/{tenantId}":                   map[string]any{"get": map[string]any{"summary": "Get tenant usage metering"}},
 			"/mcp":                                   map[string]any{"post": map[string]any{"summary": "Streamable HTTP MCP endpoint"}},
