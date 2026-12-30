@@ -182,6 +182,7 @@
           <button class="tab" onclick="setTab('control', this)">Templates & Policy</button>
           <button class="tab" onclick="setTab('audit', this)">Audit Log</button>
           <button class="tab" onclick="setTab('replay', this)">Replay</button>
+          <button class="tab" onclick="setTab('fleet', this)">Fleet</button>
         </div>
 
         <div id="tab-shell">
@@ -274,6 +275,21 @@
           <pre class="terminal" id="replay-out">Select an active sandbox and click Refresh to inspect recorded frames.</pre>
         </div>
 
+        <div id="tab-fleet" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <button class="secondary" onclick="loadFleet()">Refresh Fleet</button>
+            <button class="secondary" onclick="batchCreateSandboxes()">+2 Sandboxes</button>
+            <button class="danger" onclick="batchDestroyAll()">Destroy All</button>
+            <span class="muted mono" id="fleet-stats"></span>
+          </div>
+          <div class="row" style="margin-bottom:8px;">
+            <input id="fleet-cmd" class="mono" placeholder="Batch exec across all sandboxes (e.g. pwd && ls)" value="pwd" />
+            <button onclick="batchExecAll()">Batch Exec All</button>
+          </div>
+          <div class="list" id="fleet-list"></div>
+          <pre class="terminal" id="fleet-out" style="margin-top:8px;"></pre>
+        </div>
+
         <div id="tab-eval" style="display:none;">
           <div class="row" style="margin-bottom:8px;">
             <button onclick="runEvalSuite()">Run Eval Suite</button>
@@ -337,7 +353,7 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","eval","control","audit","replay"].forEach(t => {
+      ["shell","tty","code","files","eval","control","audit","replay","fleet"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
@@ -346,6 +362,7 @@
       if (name === "control") loadControlTab();
       if (name === "audit") loadAudit();
       if (name === "replay") loadReplay();
+      if (name === "fleet") loadFleet();
     }
     async function runEvalSuite() {
       const suite = JSON.parse(document.getElementById("eval-json").value);
@@ -607,6 +624,29 @@
         scrubber.value = cur + 1;
         renderReplayFrame();
       }, 650);
+    }
+    async function loadFleet() {
+      const data = await api("/v1/sandboxes/summary");
+      document.getElementById("fleet-stats").textContent = `Driver: ${data.driver} | Total: ${data.total} (Run: ${data.running}, Paused: ${data.paused}) | RAM: ${data.total_memory_mb}MB | CPU: ${data.total_cpus}`;
+      document.getElementById("fleet-list").innerHTML = (data.sandboxes || []).map(sb =>
+        `<div class="sb-item" onclick="selectSandbox('${sb.id}')"><div><span class="mono">${sb.id}</span> <span class="muted">${sb.spec || sb.profile} | ${sb.memory_mb}MB / ${sb.cpus}CPU | frames=${sb.recorded_frames} | ttl=${sb.ttl_remaining_sec}s</span></div><span class="badge">${sb.status}</span></div>`
+      ).join("") || `<div class="muted">No active sandboxes</div>`;
+    }
+    async function batchCreateSandboxes() {
+      await api("/v1/sandboxes/batch", { method: "POST", body: JSON.stringify({ action: "create", count: 2, config: { spec: "coding" } }) });
+      await refreshAll();
+      await loadFleet();
+    }
+    async function batchExecAll() {
+      const shell = document.getElementById("fleet-cmd").value;
+      const res = await api("/v1/sandboxes/batch", { method: "POST", body: JSON.stringify({ action: "exec", all: true, shell }) });
+      document.getElementById("fleet-out").textContent = JSON.stringify(res.results || [], null, 2);
+    }
+    async function batchDestroyAll() {
+      await api("/v1/sandboxes/batch", { method: "POST", body: JSON.stringify({ action: "destroy", all: true }) });
+      activeId = null;
+      await refreshAll();
+      await loadFleet();
     }
     loadSpecs().then(refreshAll);
   </script>

@@ -160,6 +160,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
+	s.mux.HandleFunc("GET /v1/sandboxes/summary", s.handleSandboxesSummary)
+	s.mux.HandleFunc("POST /v1/sandboxes/batch", s.handleBatchSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/stats", s.handleSandboxStats)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/recording", s.handleGetRecording)
@@ -427,6 +429,208 @@ func (s *Server) handleListSandboxes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sandboxes": s.mgr.List(),
 	})
+}
+
+func (s *Server) handleSandboxesSummary(w http.ResponseWriter, r *http.Request) {
+	list := s.mgr.List()
+	bySpec := make(map[string]int)
+	byProfile := make(map[string]int)
+	var running, paused int
+	var totalMem int64
+	var totalCPUs float64
+
+	type fleetItem struct {
+		ID              string    `json:"id"`
+		Spec            string    `json:"spec,omitempty"`
+		Profile         string    `json:"profile,omitempty"`
+		Status          string    `json:"status"`
+		Image           string    `json:"image"`
+		MemoryMB        int64     `json:"memory_mb"`
+		CPUs            float64   `json:"cpus"`
+		TTLRemainingSec int64     `json:"ttl_remaining_sec"`
+		RecordedFrames  int       `json:"recorded_frames"`
+		Tags            []string  `json:"tags,omitempty"`
+		CreatedAt       time.Time `json:"created_at"`
+	}
+	items := make([]fleetItem, 0, len(list))
+	now := time.Now()
+	for _, sb := range list {
+		if sb.Status == "paused" {
+			paused++
+		} else {
+			running++
+		}
+		if sb.Config.Spec != "" {
+			bySpec[sb.Config.Spec]++
+		}
+		if sb.Profile != "" {
+			byProfile[sb.Profile]++
+		}
+		totalMem += sb.Config.Limits.MemoryMB
+		totalCPUs += sb.Config.Limits.CPUs
+		var ttlRem int64
+		if !sb.ExpiresAt.IsZero() {
+			ttlRem = int64(sb.ExpiresAt.Sub(now).Seconds())
+			if ttlRem < 0 {
+				ttlRem = 0
+			}
+		}
+		items = append(items, fleetItem{
+			ID:              sb.ID,
+			Spec:            sb.Config.Spec,
+			Profile:         sb.Profile,
+			Status:          sb.Status,
+			Image:           sb.Image,
+			MemoryMB:        sb.Config.Limits.MemoryMB,
+			CPUs:            sb.Config.Limits.CPUs,
+			TTLRemainingSec: ttlRem,
+			RecordedFrames:  len(s.recorder.Get(sb.ID)),
+			Tags:            sb.Config.Tags,
+			CreatedAt:       sb.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"driver":          s.mgr.Driver().Name(),
+		"total":           len(list),
+		"running":         running,
+		"paused":          paused,
+		"total_memory_mb": totalMem,
+		"total_cpus":      totalCPUs,
+		"by_spec":         bySpec,
+		"by_profile":      byProfile,
+		"sandboxes":       items,
+	})
+}
+
+func (s *Server) handleBatchSandboxes(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action  string                  `json:"action"` // create, exec, destroy
+		Count   int                     `json:"count"`
+		Config  sandbox.SandboxConfig   `json:"config"`
+		Configs []sandbox.SandboxConfig `json:"configs"`
+		IDs     []string                `json:"ids"`
+		All     bool                    `json:"all"`
+		Shell   string                  `json:"shell"`
+		Cmd     []string                `json:"cmd"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "create":
+		cfgs := req.Configs
+		if len(cfgs) == 0 {
+			n := req.Count
+			if n <= 0 {
+				n = 1
+			}
+			if n > 32 {
+				n = 32
+			}
+			cfgs = make([]sandbox.SandboxConfig, n)
+			for i := range cfgs {
+				cfgs[i] = req.Config
+			}
+		}
+		created := make([]*sandbox.Sandbox, len(cfgs))
+		errs := make([]string, len(cfgs))
+		var wg sync.WaitGroup
+		for i, c := range cfgs {
+			wg.Add(1)
+			go func(idx int, cfg sandbox.SandboxConfig) {
+				defer wg.Done()
+				sb, err := s.mgr.Create(r.Context(), cfg)
+				if err != nil {
+					errs[idx] = err.Error()
+					return
+				}
+				created[idx] = sb
+			}(i, c)
+		}
+		wg.Wait()
+		var out []*sandbox.Sandbox
+		var errList []string
+		for i := range created {
+			if created[i] != nil {
+				out = append(out, created[i])
+			} else if errs[i] != "" {
+				errList = append(errList, errs[i])
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"sandboxes": out, "errors": errList})
+
+	case "exec":
+		ids := req.IDs
+		if req.All && len(ids) == 0 {
+			for _, sb := range s.mgr.List() {
+				ids = append(ids, sb.ID)
+			}
+		}
+		type execItem struct {
+			ID         string `json:"id"`
+			ExitCode   int    `json:"exit_code"`
+			Stdout     string `json:"stdout"`
+			Stderr     string `json:"stderr"`
+			DurationMS int64  `json:"duration_ms"`
+			Error      string `json:"error,omitempty"`
+		}
+		results := make([]execItem, len(ids))
+		var wg sync.WaitGroup
+		for i, id := range ids {
+			wg.Add(1)
+			go func(idx int, sbID string) {
+				defer wg.Done()
+				res, err := s.mgr.Exec(r.Context(), sbID, sandbox.ExecRequest{Shell: req.Shell, Cmd: req.Cmd})
+				if err != nil {
+					results[idx] = execItem{ID: sbID, ExitCode: -1, Error: err.Error()}
+					return
+				}
+				results[idx] = execItem{
+					ID:         sbID,
+					ExitCode:   res.ExitCode,
+					Stdout:     res.Stdout,
+					Stderr:     res.Stderr,
+					DurationMS: res.Duration.Milliseconds(),
+				}
+			}(i, id)
+		}
+		wg.Wait()
+		writeJSON(w, http.StatusOK, map[string]any{"results": results})
+
+	case "destroy":
+		ids := req.IDs
+		if req.All && len(ids) == 0 {
+			for _, sb := range s.mgr.List() {
+				ids = append(ids, sb.ID)
+			}
+		}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		destroyed := 0
+		var errList []string
+		for _, id := range ids {
+			wg.Add(1)
+			go func(sbID string) {
+				defer wg.Done()
+				if err := s.mgr.Destroy(r.Context(), sbID); err != nil {
+					mu.Lock()
+					errList = append(errList, sbID+": "+err.Error())
+					mu.Unlock()
+					return
+				}
+				mu.Lock()
+				destroyed++
+				mu.Unlock()
+			}(id)
+		}
+		wg.Wait()
+		writeJSON(w, http.StatusOK, map[string]any{"destroyed": destroyed, "errors": errList})
+
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown batch action %q (supported: create, exec, destroy)", req.Action))
+	}
 }
 
 func (s *Server) handleGetSandbox(w http.ResponseWriter, r *http.Request) {

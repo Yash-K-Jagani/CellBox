@@ -111,6 +111,35 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/sandboxes/"+sbID, nil)
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/volumes/"+volID, nil)
 
+	// 3b. Multi-sandbox batch create, summary, batch exec, batch destroy
+	code, batchCreate := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/batch", map[string]any{
+		"action": "create",
+		"count":  2,
+		"config": map[string]any{"spec": "coding"},
+	})
+	if code != http.StatusOK || len(batchCreate["sandboxes"].([]any)) != 2 {
+		t.Fatalf("batch create failed: %d %v", code, batchCreate)
+	}
+	code, summary := doJSON(t, cli, http.MethodGet, ts.URL+"/v1/sandboxes/summary", nil)
+	if code != http.StatusOK || summary["total"].(float64) != 2 {
+		t.Fatalf("sandboxes summary failed: %d %v", code, summary)
+	}
+	code, batchExec := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/batch", map[string]any{
+		"action": "exec",
+		"all":    true,
+		"shell":  "echo fleet-ok",
+	})
+	if code != http.StatusOK || len(batchExec["results"].([]any)) != 2 {
+		t.Fatalf("batch exec failed: %d %v", code, batchExec)
+	}
+	code, batchDestroy := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/batch", map[string]any{
+		"action": "destroy",
+		"all":    true,
+	})
+	if code != http.StatusOK || batchDestroy["destroyed"].(float64) != 2 {
+		t.Fatalf("batch destroy failed: %d %v", code, batchDestroy)
+	}
+
 	// 4. Test all supported utility & available runtime languages via /v1/code/run
 	cases := []struct {
 		lang     string
