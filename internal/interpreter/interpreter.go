@@ -370,6 +370,41 @@ var languages = map[string]langSpec{
 			return []string{"python3", "-c", fmt.Sprintf("import re; print(re.sub(r'(?is)<script.*?>.*?</script>','',open(%q).read()).strip())", p)}
 		},
 	},
+	"base64": {
+		canonical: "base64",
+		ext:       ".txt",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import base64; print(base64.b64encode(open(%q,'rb').read()).decode())", p)}
+		},
+	},
+	"url": {
+		canonical: "url",
+		ext:       ".txt",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json,urllib.parse as u; p=u.urlparse(open(%q).read().strip()); print(json.dumps({'scheme':p.scheme,'host':p.netloc,'path':p.path,'query':p.query}))", p)}
+		},
+	},
+	"jwt": {
+		canonical: "jwt",
+		ext:       ".txt",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import base64,json; parts=open(%q).read().strip().split('.'); print(json.dumps([json.loads(base64.urlsafe_b64decode(x+'==')) for x in parts[:2]],indent=2))", p)}
+		},
+	},
+	"uuid": {
+		canonical: "uuid",
+		ext:       ".txt",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", "import uuid; print(uuid.uuid4())"}
+		},
+	},
+	"yaml": {
+		canonical: "yaml",
+		ext:       ".yaml",
+		cmd: func(p string, _ bool) []string {
+			return []string{"python3", "-c", fmt.Sprintf("import json,yaml; print(json.dumps(yaml.safe_load(open(%q)),indent=2))", p)}
+		},
+	},
 }
 
 func resolveWinShell(name string) string {

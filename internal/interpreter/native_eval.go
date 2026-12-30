@@ -3,6 +3,7 @@ package interpreter
 import (
 	"bytes"
 	"crypto/md5"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -229,6 +231,108 @@ func evalNativeFast(lang, code string) (*CodeResult, bool) {
 		return &CodeResult{
 			SandboxID: "native-xml",
 			Language:  "xml",
+			ExitCode:  0,
+			Stdout:    string(out) + "\n",
+			Duration:  time.Since(start),
+		}, true
+
+	case "base64":
+		trimmed := strings.TrimSpace(code)
+		var out string
+		if strings.HasPrefix(trimmed, "decode:") {
+			dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(trimmed, "decode:")))
+			if err != nil {
+				return nil, false
+			}
+			out = string(dec) + "\n"
+		} else {
+			out = base64.StdEncoding.EncodeToString([]byte(trimmed)) + "\n"
+		}
+		return &CodeResult{
+			SandboxID: "native-base64",
+			Language:  "base64",
+			ExitCode:  0,
+			Stdout:    out,
+			Duration:  time.Since(start),
+		}, true
+
+	case "url":
+		u, err := url.Parse(strings.TrimSpace(code))
+		if err != nil {
+			return nil, false
+		}
+		out, _ := json.MarshalIndent(map[string]any{
+			"scheme":   u.Scheme,
+			"host":     u.Host,
+			"path":     u.Path,
+			"query":    u.Query(),
+			"fragment": u.Fragment,
+		}, "", "  ")
+		return &CodeResult{
+			SandboxID: "native-url",
+			Language:  "url",
+			ExitCode:  0,
+			Stdout:    string(out) + "\n",
+			Duration:  time.Since(start),
+		}, true
+
+	case "jwt":
+		parts := strings.Split(strings.TrimSpace(code), ".")
+		if len(parts) < 2 {
+			return nil, false
+		}
+		hdr, err1 := base64.RawURLEncoding.DecodeString(parts[0])
+		pay, err2 := base64.RawURLEncoding.DecodeString(parts[1])
+		if err1 != nil || err2 != nil {
+			return nil, false
+		}
+		var hJSON, pJSON any
+		if json.Unmarshal(hdr, &hJSON) != nil || json.Unmarshal(pay, &pJSON) != nil {
+			return nil, false
+		}
+		out, _ := json.MarshalIndent(map[string]any{"header": hJSON, "payload": pJSON}, "", "  ")
+		return &CodeResult{
+			SandboxID: "native-jwt",
+			Language:  "jwt",
+			ExitCode:  0,
+			Stdout:    string(out) + "\n",
+			Duration:  time.Since(start),
+		}, true
+
+	case "uuid":
+		var b [16]byte
+		_, _ = rand.Read(b[:])
+		b[6] = (b[6] & 0x0f) | 0x40
+		b[8] = (b[8] & 0x3f) | 0x80
+		u := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x\n", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+		return &CodeResult{
+			SandboxID: "native-uuid",
+			Language:  "uuid",
+			ExitCode:  0,
+			Stdout:    u,
+			Duration:  time.Since(start),
+		}, true
+
+	case "yaml":
+		parsed := make(map[string]any)
+		for _, rawLine := range strings.Split(code, "\n") {
+			line := strings.TrimSpace(rawLine)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			idx := strings.IndexByte(line, ':')
+			if idx <= 0 {
+				return nil, false
+			}
+			k := strings.TrimSpace(line[:idx])
+			v := strings.TrimSpace(line[idx+1:])
+			v = strings.Trim(v, `"'`)
+			parsed[k] = v
+		}
+		out, _ := json.MarshalIndent(parsed, "", "  ")
+		return &CodeResult{
+			SandboxID: "native-yaml",
+			Language:  "yaml",
 			ExitCode:  0,
 			Stdout:    string(out) + "\n",
 			Duration:  time.Since(start),
