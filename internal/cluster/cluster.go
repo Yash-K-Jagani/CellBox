@@ -50,6 +50,40 @@ func (r *Registry) Register(w WorkerNode) WorkerNode {
 	return w
 }
 
+// Heartbeat updates a registered worker's timestamp and active sandbox count.
+func (r *Registry) Heartbeat(workerID string, activeCount int) (WorkerNode, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	w, ok := r.workers[workerID]
+	if !ok {
+		return WorkerNode{}, false
+	}
+	w.LastHeartbeat = time.Now()
+	if activeCount >= 0 {
+		w.ActiveCount = activeCount
+	}
+	r.workers[workerID] = w
+	return w, true
+}
+
+// EvictStale removes all workers whose heartbeat is older than maxAge and returns their IDs.
+func (r *Registry) EvictStale(maxAge time.Duration) []string {
+	if maxAge <= 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	var evicted []string
+	for id, w := range r.workers {
+		if now.Sub(w.LastHeartbeat) > maxAge {
+			delete(r.workers, id)
+			evicted = append(evicted, id)
+		}
+	}
+	return evicted
+}
+
 // List returns all registered workers, optionally pruning stale ones older than maxAge.
 func (r *Registry) List(maxAge time.Duration) []WorkerNode {
 	r.mu.Lock()

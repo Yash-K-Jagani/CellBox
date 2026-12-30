@@ -42,4 +42,13 @@ func TestClusterRegistry(t *testing.T) {
 	if sum.Workers < 4 || sum.TotalCapacity <= 0 {
 		t.Fatalf("unexpected cluster summary: %+v", sum)
 	}
+
+	if hb, ok := reg.Heartbeat("w1", 3); !ok || hb.ActiveCount != 3 {
+		t.Fatalf("expected w1 heartbeat ActiveCount=3, got %+v ok=%v", hb, ok)
+	}
+	reg.Register(WorkerNode{ID: "stale-node", Addr: "http://10.0.0.99:8080", LastHeartbeat: time.Now().Add(-10 * time.Minute)})
+	evicted := reg.EvictStale(1 * time.Minute)
+	if len(evicted) != 1 || evicted[0] != "stale-node" {
+		t.Fatalf("expected stale-node evicted, got %v", evicted)
+	}
 }

@@ -216,6 +216,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/auth/keys/{id}", s.handleRevokeAPIKey)
 	s.mux.HandleFunc("POST /v1/cluster/workers", s.handleRegisterWorker)
 	s.mux.HandleFunc("GET /v1/cluster/workers", s.handleListWorkers)
+	s.mux.HandleFunc("POST /v1/cluster/workers/{id}/heartbeat", s.handleWorkerHeartbeat)
+	s.mux.HandleFunc("POST /v1/cluster/evict", s.handleClusterEvict)
 	s.mux.HandleFunc("GET /v1/cluster/summary", s.handleClusterSummary)
 	s.mux.HandleFunc("POST /v1/cluster/fanout", s.handleClusterFanout)
 	s.mux.HandleFunc("GET /v1/cluster/sandboxes", s.handleClusterListSandboxes)
@@ -725,6 +727,27 @@ func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workers": s.cluster.List(2 * time.Minute),
 	})
+}
+
+func (s *Server) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		ActiveCount int `json:"active_count"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	wn, ok := s.cluster.Heartbeat(id, req.ActiveCount)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("worker not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, wn)
+}
+
+func (s *Server) handleClusterEvict(w http.ResponseWriter, r *http.Request) {
+	evicted := s.cluster.EvictStale(2 * time.Minute)
+	writeJSON(w, http.StatusOK, map[string]any{"evicted": evicted, "count": len(evicted)})
 }
 
 func (s *Server) handleClusterSummary(w http.ResponseWriter, r *http.Request) {
