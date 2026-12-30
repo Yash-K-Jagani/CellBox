@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"cellbox/internal/interpreter"
@@ -458,6 +459,98 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return map[string]string{"status": "destroyed", "sandbox_id": args.SandboxID}, false
 
+	case "sandbox_list":
+		return map[string]any{"sandboxes": s.mgr.List()}, false
+
+	case "sandbox_fleet_summary":
+		list := s.mgr.List()
+		bySpec := make(map[string]int)
+		var totalMem int64
+		var totalCPUs float64
+		for _, sb := range list {
+			if sb.Config.Spec != "" {
+				bySpec[sb.Config.Spec]++
+			}
+			totalMem += sb.Config.Limits.MemoryMB
+			totalCPUs += sb.Config.Limits.CPUs
+		}
+		return map[string]any{
+			"driver":          s.mgr.Driver().Name(),
+			"total":           len(list),
+			"total_memory_mb": totalMem,
+			"total_cpus":      totalCPUs,
+			"by_spec":         bySpec,
+			"sandboxes":       list,
+		}, false
+
+	case "sandbox_batch_exec":
+		var args struct {
+			IDs   []string `json:"ids"`
+			All   bool     `json:"all"`
+			Shell string   `json:"shell"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		ids := args.IDs
+		if args.All && len(ids) == 0 {
+			for _, sb := range s.mgr.List() {
+				ids = append(ids, sb.ID)
+			}
+		}
+		results := make([]map[string]any, len(ids))
+		var wg sync.WaitGroup
+		for i, id := range ids {
+			wg.Add(1)
+			go func(idx int, sbID string) {
+				defer wg.Done()
+				res, err := s.mgr.Exec(ctx, sbID, sandbox.ExecRequest{Shell: args.Shell})
+				if err != nil {
+					results[idx] = map[string]any{"id": sbID, "exit_code": -1, "error": err.Error()}
+					return
+				}
+				results[idx] = map[string]any{
+					"id":        sbID,
+					"exit_code": res.ExitCode,
+					"stdout":    res.Stdout,
+					"stderr":    res.Stderr,
+				}
+			}(i, id)
+		}
+		wg.Wait()
+		return map[string]any{"results": results}, false
+
+	case "sandbox_batch_destroy":
+		var args struct {
+			IDs []string `json:"ids"`
+			All bool     `json:"all"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		ids := args.IDs
+		if args.All && len(ids) == 0 {
+			for _, sb := range s.mgr.List() {
+				ids = append(ids, sb.ID)
+			}
+		}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		destroyed := 0
+		for _, id := range ids {
+			wg.Add(1)
+			go func(sbID string) {
+				defer wg.Done()
+				if err := s.mgr.Destroy(ctx, sbID); err == nil {
+					mu.Lock()
+					destroyed++
+					mu.Unlock()
+				}
+			}(id)
+		}
+		wg.Wait()
+		return map[string]any{"destroyed": destroyed}, false
+
 	default:
 		return map[string]string{"error": fmt.Sprintf("unknown tool: %s", name)}, true
 	}
@@ -665,6 +758,40 @@ func toolDefinitions() []toolDef {
 				"required": []string{"sandbox_id"},
 				"properties": map[string]any{
 					"sandbox_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_list",
+			Description: "List all active sandboxes with status, spec, profile, and resource limits.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "sandbox_fleet_summary",
+			Description: "Get aggregated fleet overview (total sandboxes, memory, CPUs, by_spec, and items).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "sandbox_batch_exec",
+			Description: "Run a shell command in parallel across multiple or all sandboxes.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"shell"},
+				"properties": map[string]any{
+					"ids":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"all":   map[string]any{"type": "boolean"},
+					"shell": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_batch_destroy",
+			Description: "Destroy multiple or all sandboxes in parallel.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"all": map[string]any{"type": "boolean"},
 				},
 			},
 		},

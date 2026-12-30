@@ -157,6 +157,30 @@ export class CellBoxClient {
     return this.request("DELETE", `/v1/sandboxes/${id}`);
   }
 
+  listSandboxes(): Promise<{ sandboxes: SandboxInfo[] }> {
+    return this.request("GET", "/v1/sandboxes");
+  }
+
+  sandboxesSummary(): Promise<Record<string, unknown>> {
+    return this.request("GET", "/v1/sandboxes/summary");
+  }
+
+  batchCreateSandboxes(count = 2, config: CreateSandboxOptions = {}): Promise<{ sandboxes: SandboxInfo[]; errors?: string[] }> {
+    return this.request("POST", "/v1/sandboxes/batch", { action: "create", count, config });
+  }
+
+  batchExecSandboxes(shell: string, ids: string[] = [], all = false): Promise<{ results: Array<Record<string, unknown>> }> {
+    return this.request("POST", "/v1/sandboxes/batch", { action: "exec", shell, ids, all });
+  }
+
+  batchDestroySandboxes(ids: string[] = [], all = false): Promise<{ destroyed: number; errors?: string[] }> {
+    return this.request("POST", "/v1/sandboxes/batch", { action: "destroy", ids, all });
+  }
+
+  getRecording(id: string): Promise<{ sandbox_id: string; count: number; frames: Array<Record<string, unknown>> }> {
+    return this.request("GET", `/v1/sandboxes/${id}/recording`);
+  }
+
   usage(tenantId?: string): Promise<Record<string, unknown>> {
     return this.request("GET", tenantId ? `/v1/usage/${tenantId}` : "/v1/usage");
   }

@@ -78,6 +78,21 @@ class TestCellBoxPythonSDK(unittest.TestCase):
         self.assertEqual(adk_tools[1]("python", "1+1")["stdout"], "python:1+1")
         self.assertEqual(adk_tools[2]("/workspace/a.txt")["content"], "read:/workspace/a.txt")
 
+    def test_fleet_management_methods(self):
+        def fake_urlopen(req, timeout=60.0):
+            if req.full_url.endswith("/v1/sandboxes/summary"):
+                return _FakeResp(json.dumps({"total": 2, "running": 2}).encode())
+            if req.full_url.endswith("/v1/sandboxes/batch"):
+                return _FakeResp(json.dumps({"results": [{"id": "s1", "exit_code": 0}]}).encode())
+            return _FakeResp(json.dumps({"sandboxes": [{"id": "s1"}]}).encode())
+
+        client = CellBoxClient("http://127.0.0.1:8080")
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertEqual(len(client.list_sandboxes()), 1)
+            self.assertEqual(client.sandboxes_summary()["total"], 2)
+            res = client.batch_exec_sandboxes("pwd", all_sandboxes=True)
+            self.assertEqual(res["results"][0]["exit_code"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

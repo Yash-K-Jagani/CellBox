@@ -164,6 +164,37 @@ class CellBoxClient:
     def destroy_sandbox(self, sandbox_id: str) -> dict[str, Any]:
         return self._request("DELETE", f"/v1/sandboxes/{sandbox_id}")
 
+    def list_sandboxes(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/v1/sandboxes").get("sandboxes", [])
+
+    def sandboxes_summary(self) -> dict[str, Any]:
+        return self._request("GET", "/v1/sandboxes/summary")
+
+    def batch_create_sandboxes(self, count: int = 2, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._request("POST", "/v1/sandboxes/batch", {
+            "action": "create",
+            "count": count,
+            "config": config or {},
+        })
+
+    def batch_exec_sandboxes(self, shell: str, ids: list[str] | None = None, all_sandboxes: bool = False) -> dict[str, Any]:
+        return self._request("POST", "/v1/sandboxes/batch", {
+            "action": "exec",
+            "shell": shell,
+            "ids": ids or [],
+            "all": all_sandboxes,
+        })
+
+    def batch_destroy_sandboxes(self, ids: list[str] | None = None, all_sandboxes: bool = False) -> dict[str, Any]:
+        return self._request("POST", "/v1/sandboxes/batch", {
+            "action": "destroy",
+            "ids": ids or [],
+            "all": all_sandboxes,
+        })
+
+    def get_recording(self, sandbox_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/v1/sandboxes/{sandbox_id}/recording")
+
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
         if self.api_key:
