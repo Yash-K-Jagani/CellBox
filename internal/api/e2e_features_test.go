@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"strings"
 	"testing"
@@ -123,6 +124,17 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 	code, rec := doJSON(t, cli, http.MethodGet, ts.URL+"/v1/sandboxes/"+sbID+"/recording", nil)
 	if code != http.StatusOK || rec["count"].(float64) < 1 {
 		t.Fatalf("recording failed: %d %v", code, rec)
+	}
+
+	// 3a. Live Preview Port Forwarding Proxy
+	appSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"preview": "ok", "path": r.URL.Path})
+	}))
+	defer appSrv.Close()
+	appURL, _ := url.Parse(appSrv.URL)
+	code, prevRes := doJSON(t, cli, http.MethodGet, ts.URL+"/v1/sandboxes/"+sbID+"/preview/"+appURL.Port()+"/hello", nil)
+	if code != http.StatusOK || prevRes["preview"] != "ok" || prevRes["path"] != "/hello" {
+		t.Fatalf("preview proxy failed: %d %v", code, prevRes)
 	}
 
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/sandboxes/"+sbID, nil)

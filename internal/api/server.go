@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -190,6 +193,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/clone", s.handleGitClone)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/browser", s.handleBrowserAction)
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+		s.mux.HandleFunc(method+" /v1/sandboxes/{id}/preview/{port}", s.handlePreviewProxy)
+		s.mux.HandleFunc(method+" /v1/sandboxes/{id}/preview/{port}/{rest...}", s.handlePreviewProxy)
+	}
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
 	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
 	s.mux.HandleFunc("POST /v1/templates", s.handleSaveTemplate)
@@ -1504,6 +1511,38 @@ func (s *Server) handleBrowserAction(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit.Record(audit.Event{Action: "browser." + res.Action, SandboxID: id, Detail: res.URL, Status: "ok", DurationMS: res.DurationMS})
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePreviewProxy(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sb, err := s.mgr.Get(id)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	portNum, err := strconv.Atoi(r.PathValue("port"))
+	if err != nil || portNum < 1 || portNum > 65535 {
+		writeError(w, http.StatusBadRequest, errors.New("invalid preview port"))
+		return
+	}
+	host := "127.0.0.1"
+	if h := sb.Config.Env["CELLBOX_PREVIEW_HOST"]; h != "" {
+		host = h
+	}
+	target, _ := url.Parse(fmt.Sprintf("http://%s:%d", host, portNum))
+	prefix := fmt.Sprintf("/v1/sandboxes/%s/preview/%d", id, portNum)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	origDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		origDirector(req)
+		trimmed := strings.TrimPrefix(req.URL.Path, prefix)
+		if trimmed == "" {
+			trimmed = "/"
+		}
+		req.URL.Path = trimmed
+		req.Host = target.Host
+	}
+	proxy.ServeHTTP(w, r)
 }
 
 func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
