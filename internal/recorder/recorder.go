@@ -1,0 +1,73 @@
+package recorder
+
+import (
+	"sync"
+	"time"
+)
+
+const maxFramesPerSandbox = 500
+
+// Frame represents a single recorded agent action inside a sandbox.
+type Frame struct {
+	Seq        int            `json:"seq"`
+	Timestamp  time.Time      `json:"timestamp"`
+	Kind       string         `json:"kind"` // exec, file_write, code_run
+	Input      map[string]any `json:"input,omitempty"`
+	Output     map[string]any `json:"output,omitempty"`
+	DurationMS int64          `json:"duration_ms"`
+}
+
+// Recorder stores per-sandbox action timelines for time-travel replay.
+type Recorder struct {
+	mu       sync.RWMutex
+	sessions map[string][]Frame
+	nextSeq  map[string]int
+}
+
+// NewRecorder creates a new in-memory session recorder.
+func NewRecorder() *Recorder {
+	return &Recorder{
+		sessions: make(map[string][]Frame),
+		nextSeq:  make(map[string]int),
+	}
+}
+
+// Record appends a frame to the sandbox's session timeline.
+func (r *Recorder) Record(sandboxID string, f Frame) {
+	if sandboxID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nextSeq[sandboxID]++
+	f.Seq = r.nextSeq[sandboxID]
+	if f.Timestamp.IsZero() {
+		f.Timestamp = time.Now().UTC()
+	}
+	frames := append(r.sessions[sandboxID], f)
+	if len(frames) > maxFramesPerSandbox {
+		frames = frames[len(frames)-maxFramesPerSandbox:]
+	}
+	r.sessions[sandboxID] = frames
+}
+
+// Get returns a copy of all recorded frames for a sandbox.
+func (r *Recorder) Get(sandboxID string) []Frame {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	src := r.sessions[sandboxID]
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]Frame, len(src))
+	copy(out, src)
+	return out
+}
+
+// Clear removes all recorded frames for a sandbox.
+func (r *Recorder) Clear(sandboxID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.sessions, sandboxID)
+	delete(r.nextSeq, sandboxID)
+}

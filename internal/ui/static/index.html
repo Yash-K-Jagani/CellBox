@@ -181,6 +181,7 @@
           <button class="tab" onclick="setTab('eval', this)">Eval Runner</button>
           <button class="tab" onclick="setTab('control', this)">Templates & Policy</button>
           <button class="tab" onclick="setTab('audit', this)">Audit Log</button>
+          <button class="tab" onclick="setTab('replay', this)">Replay</button>
         </div>
 
         <div id="tab-shell">
@@ -261,6 +262,18 @@
           <div class="list" id="audit-list"></div>
         </div>
 
+        <div id="tab-replay" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <button class="secondary" onclick="loadReplay()">Refresh</button>
+            <button class="secondary" onclick="stepReplay(-1)">Prev</button>
+            <button onclick="toggleReplayPlay()" id="replay-play-btn">Play</button>
+            <button class="secondary" onclick="stepReplay(1)">Next</button>
+            <input type="range" id="replay-scrubber" min="0" max="0" value="0" oninput="renderReplayFrame()" style="flex:1;" />
+            <span class="muted mono" id="replay-counter">0 / 0</span>
+          </div>
+          <pre class="terminal" id="replay-out">Select an active sandbox and click Refresh to inspect recorded frames.</pre>
+        </div>
+
         <div id="tab-eval" style="display:none;">
           <div class="row" style="margin-bottom:8px;">
             <button onclick="runEvalSuite()">Run Eval Suite</button>
@@ -324,7 +337,7 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","eval","control","audit"].forEach(t => {
+      ["shell","tty","code","files","eval","control","audit","replay"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
@@ -332,6 +345,7 @@
       if (name === "files") listFiles();
       if (name === "control") loadControlTab();
       if (name === "audit") loadAudit();
+      if (name === "replay") loadReplay();
     }
     async function runEvalSuite() {
       const suite = JSON.parse(document.getElementById("eval-json").value);
@@ -544,6 +558,55 @@
       document.getElementById("audit-list").innerHTML = (data.events || []).map(ev =>
         `<div class="sb-item"><div><span class="mono">${ev.action}</span> <span class="muted">${ev.sandbox_id || ""}</span><div class="muted">${ev.detail || ""}</div></div><span class="badge">${ev.status}</span></div>`
       ).join("") || `<div class="muted">No audit events</div>`;
+    }
+    let replayFrames = [], replayTimer = null;
+    async function loadReplay() {
+      if (!activeId) return;
+      const data = await api(`/v1/sandboxes/${activeId}/recording`);
+      replayFrames = data.frames || [];
+      const scrubber = document.getElementById("replay-scrubber");
+      scrubber.max = Math.max(0, replayFrames.length - 1);
+      scrubber.value = Math.max(0, replayFrames.length - 1);
+      renderReplayFrame();
+    }
+    function renderReplayFrame() {
+      const idx = parseInt(document.getElementById("replay-scrubber").value || "0", 10);
+      document.getElementById("replay-counter").textContent = replayFrames.length ? `${idx + 1} / ${replayFrames.length}` : "0 / 0";
+      if (!replayFrames.length) {
+        document.getElementById("replay-out").textContent = "No recorded frames for this sandbox yet.";
+        return;
+      }
+      const f = replayFrames[idx];
+      document.getElementById("replay-out").textContent = JSON.stringify(f, null, 2);
+    }
+    function stepReplay(delta) {
+      if (!replayFrames.length) return;
+      const scrubber = document.getElementById("replay-scrubber");
+      const next = Math.min(replayFrames.length - 1, Math.max(0, parseInt(scrubber.value || "0", 10) + delta));
+      scrubber.value = next;
+      renderReplayFrame();
+    }
+    function toggleReplayPlay() {
+      const btn = document.getElementById("replay-play-btn");
+      if (replayTimer) {
+        clearInterval(replayTimer);
+        replayTimer = null;
+        btn.textContent = "Play";
+        return;
+      }
+      if (!replayFrames.length) return;
+      const scrubber = document.getElementById("replay-scrubber");
+      if (parseInt(scrubber.value, 10) >= replayFrames.length - 1) scrubber.value = 0;
+      btn.textContent = "Pause";
+      replayTimer = setInterval(() => {
+        const cur = parseInt(scrubber.value, 10);
+        if (cur >= replayFrames.length - 1) {
+          toggleReplayPlay();
+          return;
+        }
+        scrubber.value = cur + 1;
+        renderReplayFrame();
+      }, 650);
     }
     loadSpecs().then(refreshAll);
   </script>

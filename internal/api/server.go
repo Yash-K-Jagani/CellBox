@@ -23,6 +23,7 @@ import (
 	"cellbox/internal/policy"
 	"cellbox/internal/pool"
 	"cellbox/internal/proxy"
+	"cellbox/internal/recorder"
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
 	"cellbox/internal/ui"
@@ -37,6 +38,7 @@ type Server struct {
 	snaps     *snapshot.Manager
 	templates *snapshot.TemplateStore
 	volumes   *volume.Manager
+	recorder  *recorder.Recorder
 	kernel    *kernel.Manager
 	eval      *eval.Runner
 	cluster         *cluster.Registry
@@ -60,6 +62,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		snaps:           snaps,
 		templates:       snapshot.NewTemplateStore(snaps),
 		volumes:         volume.NewManager(""),
+		recorder:        recorder.NewRecorder(),
 		kernel:          kernel.NewManager(mgr),
 		eval:            eval.NewRunner(mgr),
 		cluster:         cluster.NewRegistry(),
@@ -159,6 +162,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/stats", s.handleSandboxStats)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/recording", s.handleGetRecording)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/pause", s.handlePauseSandbox)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/unpause", s.handleUnpauseSandbox)
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDestroySandbox)
@@ -876,6 +880,12 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		DurationMS: res.Duration.Milliseconds(),
 	})
 	s.metering.RecordExec(id, res.Duration.Milliseconds())
+	s.recorder.Record(id, recorder.Frame{
+		Kind:       "exec",
+		Input:      map[string]any{"cmd": req.Cmd, "shell": req.Shell, "work_dir": req.WorkDir},
+		Output:     map[string]any{"exit_code": res.ExitCode, "stdout": res.Stdout, "stderr": res.Stderr},
+		DurationMS: res.Duration.Milliseconds(),
+	})
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -968,6 +978,10 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record(audit.Event{Action: "file.write", SandboxID: id, Detail: req.Path, Status: "ok"})
+	s.recorder.Record(id, recorder.Frame{
+		Kind:  "file_write",
+		Input: map[string]any{"path": req.Path, "content": req.Content},
+	})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "path": req.Path})
 }
 
@@ -1215,7 +1229,30 @@ func (s *Server) handleRunCode(w http.ResponseWriter, r *http.Request) {
 	}
 	s.metering.RecordCodeRun(tenantID, res.Duration.Milliseconds())
 	s.audit.Record(audit.Event{Action: "code.run", SandboxID: res.SandboxID, Detail: res.Language, Status: "ok", DurationMS: res.Duration.Milliseconds()})
+	s.recorder.Record(res.SandboxID, recorder.Frame{
+		Kind:       "code_run",
+		Input:      map[string]any{"language": req.Language, "code": req.Code},
+		Output:     map[string]any{"exit_code": res.ExitCode, "stdout": res.Stdout, "stderr": res.Stderr},
+		DurationMS: res.Duration.Milliseconds(),
+	})
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetRecording(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	frames := s.recorder.Get(id)
+	if len(frames) == 0 {
+		if _, err := s.mgr.Get(id); err != nil {
+			writeMappedError(w, err)
+			return
+		}
+		frames = []recorder.Frame{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sandbox_id": id,
+		"count":      len(frames),
+		"frames":     frames,
+	})
 }
 
 func writeMappedError(w http.ResponseWriter, err error) {
