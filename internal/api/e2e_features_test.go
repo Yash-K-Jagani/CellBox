@@ -1,0 +1,158 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"cellbox/internal/driver/local"
+	"cellbox/internal/interpreter"
+	"cellbox/internal/sandbox"
+	"cellbox/internal/snapshot"
+)
+
+func doJSON(t *testing.T, client *http.Client, method, url string, body any) (int, map[string]any) {
+	t.Helper()
+	var r bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&r).Encode(body); err != nil {
+			t.Fatalf("encode %s %s: %v", method, url, err)
+		}
+	}
+	req, err := http.NewRequest(method, url, &r)
+	if err != nil {
+		t.Fatalf("new request %s %s: %v", method, url, err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("do %s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
+	drv := local.NewDriver()
+	mgr := sandbox.NewManager(drv)
+	runner := interpreter.NewRunner(mgr, nil)
+	runner.SetCompileCache(interpreter.NewCompileCache())
+	snaps := snapshot.NewManager(mgr, t.TempDir())
+	srv := NewServer(mgr, nil, runner, snaps)
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	cli := ts.Client()
+
+	// 1. Control & metadata endpoints
+	for _, ep := range []string{"/healthz", "/v1/specs", "/v1/languages", "/v1/stats", "/v1/policy", "/v1/audit", "/v1/usage"} {
+		code, _ := doJSON(t, cli, http.MethodGet, ts.URL+ep, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s returned %d", ep, code)
+		}
+	}
+
+	// 2. Persistent Volume lifecycle
+	code, vol := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/volumes", map[string]any{"name": "e2e-vol"})
+	if code != http.StatusCreated {
+		t.Fatalf("create volume failed: %d %v", code, vol)
+	}
+	volID := vol["id"].(string)
+
+	// 3. Sandbox create with volume, files, exec, snapshot, fork, recording
+	code, sb := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes", map[string]any{
+		"spec":   "coding",
+		"volume": volID,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create sandbox failed: %d %v", code, sb)
+	}
+	sbID := sb["id"].(string)
+
+	code, _ = doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/"+sbID+"/files", map[string]any{
+		"path":    "/workspace/hello.txt",
+		"content": "hello-cellbox",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("write file failed: %d", code)
+	}
+
+	code, fRes := doJSON(t, cli, http.MethodGet, ts.URL+"/v1/sandboxes/"+sbID+"/files?path=/workspace/hello.txt", nil)
+	if code != http.StatusOK || fRes["content"] != "hello-cellbox" {
+		t.Fatalf("read file failed: %d %v", code, fRes)
+	}
+
+	code, snap := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/"+sbID+"/snapshots", map[string]any{"label": "v1"})
+	if code != http.StatusCreated {
+		t.Fatalf("create snapshot failed: %d %v", code, snap)
+	}
+
+	code, fork := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/"+sbID+"/fork", nil)
+	if code != http.StatusCreated {
+		t.Fatalf("fork failed: %d %v", code, fork)
+	}
+	forks := fork["forks"].([]any)
+	forkID := forks[0].(map[string]any)["id"].(string)
+	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/sandboxes/"+forkID, nil)
+
+	code, rec := doJSON(t, cli, http.MethodGet, ts.URL+"/v1/sandboxes/"+sbID+"/recording", nil)
+	if code != http.StatusOK || rec["count"].(float64) < 1 {
+		t.Fatalf("recording failed: %d %v", code, rec)
+	}
+
+	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/sandboxes/"+sbID, nil)
+	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/volumes/"+volID, nil)
+
+	// 4. Test all supported utility & available runtime languages via /v1/code/run
+	cases := []struct {
+		lang     string
+		code     string
+		wantSub  string
+		needBin  string
+	}{
+		{"math", "sqrt(144) + 2**3", "20", ""},
+		{"json", `{"b":2,"a":1}`, `"a": 1`, ""},
+		{"csv", "k,v\nx,1\n", `"x"`, ""},
+		{"ini", "[sec]\na=1\n", `"a": "1"`, ""},
+		{"crypto", "cellbox", "sha256:", ""},
+		{"markdown", "# Hello", "<h1>Hello</h1>", "python"},
+		{"html", "<p>Hi</p><script>bad()</script>", "<p>Hi</p>", "python"},
+		{"regex", "\\d+\nabc 123 def 456", "123", "python"},
+		{"diff", "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n", "+new", "python"},
+		{"sql", "SELECT 6 * 7 AS ans;", "42", "python"},
+		{"toml", "[app]\nname = \"cellbox\"\n", "cellbox", "python"},
+		{"xml", "<root><item>cellbox</item></root>", "cellbox", "python"},
+		{"powershell", "Write-Output (6*7)", "42", "powershell"},
+		{"python", "print(6*7)", "42", "python"},
+		{"javascript", "console.log(6*7)", "42", "node"},
+		{"typescript", "const x: number = 42; console.log(x);", "42", "node"},
+		{"go", "package main\nimport \"fmt\"\nfunc main(){fmt.Println(42)}", "42", "go"},
+	}
+
+	for _, tc := range cases {
+		if tc.needBin != "" {
+			if _, err := exec.LookPath(tc.needBin); err != nil {
+				continue
+			}
+		}
+		code, res := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/code/run", map[string]any{
+			"language": tc.lang,
+			"code":     tc.code,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("lang %s HTTP %d: %v", tc.lang, code, res)
+		}
+		stdout, _ := res["stdout"].(string)
+		if !strings.Contains(stdout, tc.wantSub) {
+			t.Fatalf("lang %s expected %q in stdout, got %q (stderr=%v)", tc.lang, tc.wantSub, stdout, res["stderr"])
+		}
+	}
+}

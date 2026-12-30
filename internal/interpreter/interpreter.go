@@ -339,7 +339,7 @@ var languages = map[string]langSpec{
 		canonical: "xml",
 		ext:       ".xml",
 		cmd: func(p string, _ bool) []string {
-			return []string{"python3", "-c", fmt.Sprintf("import xml.etree.ElementTree as ET; print(ET.parse(%q).getroot().tag)", p)}
+			return []string{"python3", "-c", fmt.Sprintf("import json,xml.etree.ElementTree as ET\ndef node(e):\n d={'tag':e.tag}\n if e.attrib: d['attrs']=e.attrib\n t=(e.text or '').strip()\n if t: d['text']=t\n ch=[node(c) for c in e]\n if ch: d['children']=ch\n return d\nprint(json.dumps(node(ET.parse(%q).getroot()),indent=2))", p)}
 		},
 	},
 	"diff": {
