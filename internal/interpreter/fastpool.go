@@ -115,9 +115,18 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 
 	w := fp.pop(workerLang)
 	if w == nil {
-		// Pool temporarily empty; fall back to standard path while replenishing.
+		// Brief wait for a busy warm worker (much faster than cold-spawning a new OS process).
 		fp.replenishAsync(workerLang)
-		return nil, false, nil
+		deadline := time.Now().Add(150 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			time.Sleep(3 * time.Millisecond)
+			if w = fp.pop(workerLang); w != nil {
+				break
+			}
+		}
+		if w == nil {
+			return nil, false, nil
+		}
 	}
 
 	start := time.Now()

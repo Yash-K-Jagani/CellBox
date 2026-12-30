@@ -358,7 +358,7 @@ func cmdDaemon(ctx context.Context, args []string) {
 
 	runner := interpreter.NewRunner(mgr, p)
 	if (*driverName == "local" || *driverName == "os" || *driverName == "osbox") && *poolSize > 0 {
-		fp := interpreter.NewFastPool(2)
+		fp := interpreter.NewFastPool(4)
 		fp.Start()
 		defer fp.Close()
 		runner.SetFastPool(fp)
@@ -427,7 +427,7 @@ func cmdMCP(ctx context.Context, args []string) {
 
 	runner := interpreter.NewRunner(mgr, p)
 	if (*driverName == "local" || *driverName == "os" || *driverName == "osbox") && *poolSize > 0 {
-		fp := interpreter.NewFastPool(2)
+		fp := interpreter.NewFastPool(4)
 		fp.Start()
 		defer fp.Close()
 		runner.SetFastPool(fp)

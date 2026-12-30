@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 )
 
 type snapFakeDriver struct {
+	mu          sync.Mutex
 	tarData     []byte
 	imported    []byte
 	importedDst string
@@ -23,7 +25,9 @@ func (f *snapFakeDriver) Create(ctx context.Context, cfg sandbox.SandboxConfig) 
 	return &sandbox.Sandbox{ID: cfg.ID, Status: sandbox.StatusRunning, CreatedAt: time.Now()}, nil
 }
 func (f *snapFakeDriver) Exec(ctx context.Context, sb *sandbox.Sandbox, req sandbox.ExecRequest) (*sandbox.ExecResult, error) {
+	f.mu.Lock()
 	f.cleared = true
+	f.mu.Unlock()
 	return &sandbox.ExecResult{ExitCode: 0}, nil
 }
 func (f *snapFakeDriver) ExecStream(ctx context.Context, sb *sandbox.Sandbox, req sandbox.ExecRequest, stdout, stderr io.Writer) (int, error) {
@@ -46,8 +50,10 @@ func (f *snapFakeDriver) ImportTar(ctx context.Context, sb *sandbox.Sandbox, pat
 	if err != nil {
 		return err
 	}
+	f.mu.Lock()
 	f.imported = b
 	f.importedDst = path
+	f.mu.Unlock()
 	return nil
 }
 func (f *snapFakeDriver) Destroy(ctx context.Context, sb *sandbox.Sandbox) error { return nil }

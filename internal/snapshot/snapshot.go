@@ -60,7 +60,10 @@ func (m *Manager) Create(ctx context.Context, sandboxID, label string) (*Snapsho
 	defer rc.Close()
 
 	var compressed bytes.Buffer
-	gw := gzip.NewWriter(&compressed)
+	gw, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+	if err != nil {
+		return nil, fmt.Errorf("init gzip writer: %w", err)
+	}
 	if _, err := io.Copy(gw, rc); err != nil {
 		_ = gw.Close()
 		return nil, fmt.Errorf("compress snapshot: %w", err)
@@ -181,25 +184,39 @@ func (m *Manager) Fork(ctx context.Context, sourceID string, count int, cfg sand
 		return nil, fmt.Errorf("snapshot source for fork: %w", err)
 	}
 
-	forks := make([]*sandbox.Sandbox, 0, count)
+	forks := make([]*sandbox.Sandbox, count)
+	errs := make([]error, count)
+	var wg sync.WaitGroup
 	for i := 0; i < count; i++ {
-		forkCfg := cfg
-		forkCfg.ID = ""
-		sb, err := m.sbMgr.Create(ctx, forkCfg)
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			forkCfg := cfg
+			forkCfg.ID = ""
+			sb, err := m.sbMgr.Create(ctx, forkCfg)
+			if err != nil {
+				errs[idx] = fmt.Errorf("create fork %d: %w", idx, err)
+				return
+			}
+			if err := m.Restore(ctx, sb.ID, snap.ID); err != nil {
+				_ = m.sbMgr.Destroy(context.Background(), sb.ID)
+				errs[idx] = fmt.Errorf("restore fork %d: %w", idx, err)
+				return
+			}
+			forks[idx] = sb
+		}(i)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
 		if err != nil {
 			for _, f := range forks {
-				_ = m.sbMgr.Destroy(context.Background(), f.ID)
+				if f != nil {
+					_ = m.sbMgr.Destroy(context.Background(), f.ID)
+				}
 			}
-			return nil, fmt.Errorf("create fork %d: %w", i, err)
+			return nil, err
 		}
-		if err := m.Restore(ctx, sb.ID, snap.ID); err != nil {
-			_ = m.sbMgr.Destroy(context.Background(), sb.ID)
-			for _, f := range forks {
-				_ = m.sbMgr.Destroy(context.Background(), f.ID)
-			}
-			return nil, fmt.Errorf("restore fork %d: %w", i, err)
-		}
-		forks = append(forks, sb)
 	}
 	return forks, nil
 }

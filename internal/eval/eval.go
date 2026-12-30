@@ -105,7 +105,9 @@ func (r *Runner) runOne(ctx context.Context, spec string, t Task) TaskResult {
 	if err != nil {
 		return TaskResult{Name: t.Name, Passed: false, ExitCode: -1, Error: err.Error(), DurationMS: time.Since(start).Milliseconds()}
 	}
-	defer func() { _ = r.mgr.Destroy(context.Background(), sb.ID) }()
+	defer func() {
+		go func(id string) { _ = r.mgr.Destroy(context.Background(), id) }(sb.ID)
+	}()
 
 	if len(t.Files) > 0 {
 		raw := make(map[string][]byte, len(t.Files))
