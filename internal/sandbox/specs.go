@@ -118,13 +118,23 @@ var builtinSpecs = map[string]Spec{
 		TTL:            45 * time.Minute,
 		ReadOnlyRootfs: true,
 	},
+	"gpu-ml": {
+		Name:           "gpu-ml",
+		Description:    "NVIDIA GPU ML/AI training & inference spec (4096MB RAM, 4.0 CPU, HuggingFace/PyPI allowlist)",
+		Profile:        ProfileGPU,
+		Limits:         ResourceLimits{MemoryMB: 4096, CPUs: 4.0, PIDsLimit: 256},
+		NetworkMode:    NetworkAllowlist,
+		AllowedDomains: []string{"huggingface.co", "*.huggingface.co", "pypi.org", "files.pythonhosted.org"},
+		TTL:            60 * time.Minute,
+		ReadOnlyRootfs: false,
+	},
 }
 
 // ListSpecs returns all built-in CellBox specs.
 func ListSpecs() []Spec {
 	order := []string{
 		"coding", "python-dev", "node-dev", "strict-interpreter", "browser",
-		"data-science", "systems-cpp-rust", "security-audit", "web-scraper", "sql-analytics", "ci-runner",
+		"data-science", "systems-cpp-rust", "security-audit", "web-scraper", "sql-analytics", "ci-runner", "gpu-ml",
 	}
 	out := make([]Spec, 0, len(order))
 	for _, name := range order {

@@ -14,6 +14,7 @@ const (
 	ProfileCoding = "coding"
 	ProfilePython = "python"
 	ProfileNode   = "node"
+	ProfileGPU    = "gpu"
 
 	StatusCreating  = "creating"
 	StatusRunning   = "running"
@@ -48,6 +49,7 @@ type SandboxConfig struct {
 	Template          string            `json:"template,omitempty"`
 	Image             string            `json:"image,omitempty"`
 	Volume            string            `json:"volume,omitempty"`
+	GPUs              int               `json:"gpus,omitempty"`
 	WorkspaceHostPath string            `json:"workspace_host_path,omitempty"`
 	NetworkMode       string            `json:"network_mode,omitempty"`
 	AllowedDomains    []string          `json:"allowed_domains,omitempty"`

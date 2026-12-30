@@ -89,43 +89,9 @@ func (d *Driver) Create(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbo
 		roRoot = *cfg.ReadOnlyRootfs
 	}
 
-	pidsLimit := cfg.Limits.PIDsLimit
-	hostCfg := &container.HostConfig{
-		NetworkMode:    container.NetworkMode(cfg.NetworkMode),
-		Runtime:        cfg.Runtime,
-		CapDrop:        []string{"ALL"},
-		SecurityOpt:    []string{"no-new-privileges:true"},
-		ReadonlyRootfs: roRoot,
-		Tmpfs: map[string]string{
-			"/tmp": "rw,nosuid,size=256m",
-		},
-		Resources: container.Resources{
-			Memory:    cfg.Limits.MemoryMB * 1024 * 1024,
-			NanoCPUs:  int64(cfg.Limits.CPUs * 1e9),
-			PidsLimit: &pidsLimit,
-		},
-	}
-
-	if cfg.WorkspaceHostPath != "" {
-		absHost, err := filepath.Abs(cfg.WorkspaceHostPath)
-		if err != nil {
-			return nil, fmt.Errorf("resolve workspace host path: %w", err)
-		}
-		hostCfg.Mounts = []mount.Mount{
-			{
-				Type:   mount.TypeBind,
-				Source: absHost,
-				Target: sandbox.DefaultWorkspaceDir,
-			},
-		}
-	} else if roRoot {
-		hostCfg.Tmpfs[sandbox.DefaultWorkspaceDir] = "rw,nosuid,size=512m,uid=100,gid=101"
-	}
-
-	// If allowlist proxy is on host, container needs bridge or custom network to reach host.docker.internal.
-	if cfg.NetworkMode == sandbox.NetworkAllowlist {
-		hostCfg.NetworkMode = container.NetworkMode(sandbox.NetworkBridge)
-		hostCfg.ExtraHosts = []string{"host.docker.internal:host-gateway"}
+	hostCfg, err := buildHostConfig(cfg, roRoot)
+	if err != nil {
+		return nil, err
 	}
 
 	containerCfg := &container.Config{
@@ -437,4 +403,61 @@ func (d *Driver) Destroy(ctx context.Context, sb *sandbox.Sandbox) error {
 		RemoveVolumes: true,
 	})
 	return err
+}
+
+func buildHostConfig(cfg sandbox.SandboxConfig, roRoot bool) (*container.HostConfig, error) {
+	pidsLimit := cfg.Limits.PIDsLimit
+	hostCfg := &container.HostConfig{
+		NetworkMode:    container.NetworkMode(cfg.NetworkMode),
+		Runtime:        cfg.Runtime,
+		CapDrop:        []string{"ALL"},
+		SecurityOpt:    []string{"no-new-privileges:true"},
+		ReadonlyRootfs: roRoot,
+		Tmpfs: map[string]string{
+			"/tmp": "rw,nosuid,size=256m",
+		},
+		Resources: container.Resources{
+			Memory:    cfg.Limits.MemoryMB * 1024 * 1024,
+			NanoCPUs:  int64(cfg.Limits.CPUs * 1e9),
+			PidsLimit: &pidsLimit,
+		},
+	}
+
+	if cfg.GPUs > 0 || cfg.Profile == sandbox.ProfileGPU {
+		gpuCount := cfg.GPUs
+		if gpuCount <= 0 {
+			gpuCount = 1
+		}
+		hostCfg.DeviceRequests = []container.DeviceRequest{
+			{
+				Driver:       "nvidia",
+				Count:        gpuCount,
+				Capabilities: [][]string{{"gpu"}},
+			},
+		}
+	}
+
+	if cfg.WorkspaceHostPath != "" {
+		absHost, err := filepath.Abs(cfg.WorkspaceHostPath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve workspace host path: %w", err)
+		}
+		hostCfg.Mounts = []mount.Mount{
+			{
+				Type:   mount.TypeBind,
+				Source: absHost,
+				Target: sandbox.DefaultWorkspaceDir,
+			},
+		}
+	} else if roRoot {
+		hostCfg.Tmpfs[sandbox.DefaultWorkspaceDir] = "rw,nosuid,size=512m,uid=100,gid=101"
+	}
+
+	// If allowlist proxy is on host, container needs bridge or custom network to reach host.docker.internal.
+	if cfg.NetworkMode == sandbox.NetworkAllowlist {
+		hostCfg.NetworkMode = container.NetworkMode(sandbox.NetworkBridge)
+		hostCfg.ExtraHosts = []string{"host.docker.internal:host-gateway"}
+	}
+
+	return hostCfg, nil
 }
