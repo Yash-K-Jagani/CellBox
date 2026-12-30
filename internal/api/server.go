@@ -28,6 +28,7 @@ import (
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
 	"cellbox/internal/ui"
+	"cellbox/internal/vault"
 	"cellbox/internal/volume"
 )
 
@@ -39,6 +40,7 @@ type Server struct {
 	snaps     *snapshot.Manager
 	templates *snapshot.TemplateStore
 	volumes   *volume.Manager
+	vault     *vault.Store
 	recorder  *recorder.Recorder
 	browser   *browser.Controller
 	kernel    *kernel.Manager
@@ -64,6 +66,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		snaps:           snaps,
 		templates:       snapshot.NewTemplateStore(snaps),
 		volumes:         volume.NewManager(""),
+		vault:           vault.NewStore(),
 		recorder:        recorder.NewRecorder(),
 		browser:         browser.NewController(),
 		kernel:          kernel.NewManager(mgr),
@@ -194,6 +197,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/volumes", s.handleCreateVolume)
 	s.mux.HandleFunc("GET /v1/volumes", s.handleListVolumes)
 	s.mux.HandleFunc("DELETE /v1/volumes/{id}", s.handleDeleteVolume)
+	s.mux.HandleFunc("POST /v1/secrets", s.handleSetSecret)
+	s.mux.HandleFunc("GET /v1/secrets", s.handleListSecrets)
+	s.mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleDeleteSecret)
 	s.mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
 	s.mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
 	s.mux.HandleFunc("DELETE /v1/webhooks/{id}", s.handleDeleteWebhook)
@@ -364,6 +370,19 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg.WorkspaceHostPath = vol.HostPath
+	}
+	if len(cfg.Secrets) > 0 {
+		if cfg.Env == nil {
+			cfg.Env = make(map[string]string, len(cfg.Secrets))
+		}
+		for _, secName := range cfg.Secrets {
+			val, sErr := s.vault.Get(secName)
+			if sErr != nil {
+				writeMappedError(w, sErr)
+				return
+			}
+			cfg.Env[secName] = val
+		}
 	}
 
 	start := time.Now()
@@ -1080,6 +1099,8 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
+	res.Stdout = s.vault.Scrub(res.Stdout)
+	res.Stderr = s.vault.Scrub(res.Stderr)
 	s.audit.Record(audit.Event{
 		Action:     "sandbox.exec",
 		SandboxID:  id,
@@ -1435,6 +1456,8 @@ func (s *Server) handleRunCode(w http.ResponseWriter, r *http.Request) {
 	if sk, ok := r.Context().Value(ctxKeyAuth).(auth.ScopedKey); ok {
 		tenantID = sk.TenantID
 	}
+	res.Stdout = s.vault.Scrub(res.Stdout)
+	res.Stderr = s.vault.Scrub(res.Stderr)
 	s.metering.RecordCodeRun(tenantID, res.Duration.Milliseconds())
 	s.audit.Record(audit.Event{Action: "code.run", SandboxID: res.SandboxID, Detail: res.Language, Status: "ok", DurationMS: res.Duration.Milliseconds()})
 	s.recorder.Record(res.SandboxID, recorder.Frame{
@@ -1483,9 +1506,40 @@ func (s *Server) handleBrowserAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name    string   `json:"name"`
+		Value   string   `json:"value"`
+		Domains []string `json:"domains"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.vault.Set(req.Name, req.Value, req.Domains); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "secret.set", Detail: req.Name, Status: "ok"})
+	writeJSON(w, http.StatusCreated, map[string]string{"name": req.Name, "status": "stored"})
+}
+
+func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"secrets": s.vault.List()})
+}
+
+func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := s.vault.Delete(name); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "name": name})
+}
+
 func writeMappedError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound), errors.Is(err, snapshot.ErrTemplateNotFound), errors.Is(err, volume.ErrVolumeNotFound):
+	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound), errors.Is(err, snapshot.ErrTemplateNotFound), errors.Is(err, volume.ErrVolumeNotFound), errors.Is(err, vault.ErrSecretNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, volume.ErrVolumeExists):
 		writeError(w, http.StatusConflict, err)

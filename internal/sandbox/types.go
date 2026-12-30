@@ -50,6 +50,7 @@ type SandboxConfig struct {
 	Image             string            `json:"image,omitempty"`
 	Volume            string            `json:"volume,omitempty"`
 	GPUs              int               `json:"gpus,omitempty"`
+	Secrets           []string          `json:"secrets,omitempty"`
 	WorkspaceHostPath string            `json:"workspace_host_path,omitempty"`
 	NetworkMode       string            `json:"network_mode,omitempty"`
 	AllowedDomains    []string          `json:"allowed_domains,omitempty"`

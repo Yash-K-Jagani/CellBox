@@ -67,6 +67,23 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 	}
 	volID := vol["id"].(string)
 
+	// 2b. Secret Vault + zero-leak scrubbing
+	code, _ = doJSON(t, cli, http.MethodPost, ts.URL+"/v1/secrets", map[string]any{
+		"name":  "MY_API_TOKEN",
+		"value": "tok-super-secret-999",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("set secret failed: %d", code)
+	}
+	code, codeRes := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/code/run", map[string]any{
+		"language": "base64",
+		"code":     "decode:dG9rLXN1cGVyLXNlY3JldC05OTk=",
+	})
+	if code != http.StatusOK || !strings.Contains(codeRes["stdout"].(string), "[REDACTED:MY_API_TOKEN]") {
+		t.Fatalf("expected scrubbed secret in stdout, got %d %v", code, codeRes)
+	}
+	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/secrets/MY_API_TOKEN", nil)
+
 	// 3. Sandbox create with volume, files, exec, snapshot, fork, recording
 	code, sb := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes", map[string]any{
 		"spec":   "coding",
