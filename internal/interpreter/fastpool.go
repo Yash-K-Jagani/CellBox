@@ -22,6 +22,7 @@ import (
 type fastWorker struct {
 	lang   string
 	port   int
+	url    string
 	dir    string
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -29,10 +30,17 @@ type fastWorker struct {
 	mu     sync.Mutex
 }
 
+type fastExecReq struct {
+	Code string `json:"code"`
+	TS   bool   `json:"ts,omitempty"`
+	Mode string `json:"mode,omitempty"`
+}
+
 // FastPool maintains pre-warmed isolated worker processes for sub-10ms code execution.
 type FastPool struct {
 	mu      sync.Mutex
 	idle    map[string][]*fastWorker
+	notify  chan struct{}
 	size    int
 	closed  bool
 	client  *http.Client
@@ -46,8 +54,9 @@ func NewFastPool(sizePerLang int) *FastPool {
 		sizePerLang = 2
 	}
 	return &FastPool{
-		idle:  make(map[string][]*fastWorker),
-		size:  sizePerLang,
+		idle:   make(map[string][]*fastWorker),
+		notify: make(chan struct{}, 32),
+		size:   sizePerLang,
 		langs: []string{"python", "javascript", "typescript", "powershell", "ruby", "php", "perl", "java", "bash", "sh"},
 		client: &http.Client{
 			Timeout: 60 * time.Second,
@@ -115,15 +124,22 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 
 	w := fp.pop(workerLang)
 	if w == nil {
-		// Brief wait for a busy warm worker (much faster than cold-spawning a new OS process).
+		// Wait on worker return notification (instant wakeup vs 3ms sleep polling).
 		fp.replenishAsync(workerLang)
-		deadline := time.Now().Add(150 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			time.Sleep(3 * time.Millisecond)
-			if w = fp.pop(workerLang); w != nil {
-				break
+		timer := time.NewTimer(150 * time.Millisecond)
+		defer timer.Stop()
+		for w == nil {
+			select {
+			case <-fp.notify:
+				w = fp.pop(workerLang)
+			case <-timer.C:
+				w = fp.pop(workerLang)
+				goto doneWait
+			case <-ctx.Done():
+				return nil, true, ctx.Err()
 			}
 		}
+	doneWait:
 		if w == nil {
 			return nil, false, nil
 		}
@@ -141,12 +157,16 @@ func (fp *FastPool) Run(ctx context.Context, canonicalLang, code string, timeout
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	payload, _ := json.Marshal(map[string]any{
-		"code": code,
-		"ts":   canonicalLang == "typescript",
-		"mode": pyMode,
+	payload, _ := json.Marshal(fastExecReq{
+		Code: code,
+		TS:   canonicalLang == "typescript",
+		Mode: pyMode,
 	})
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/exec", w.port), bytes.NewReader(payload))
+	url := w.url
+	if url == "" {
+		url = fmt.Sprintf("http://127.0.0.1:%d/exec", w.port)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		fp.pushOrKill(w)
 		return nil, true, err
@@ -280,6 +300,10 @@ func (fp *FastPool) pushOrKill(w *fastWorker) {
 	}
 	fp.idle[w.lang] = append(fp.idle[w.lang], w)
 	fp.mu.Unlock()
+	select {
+	case fp.notify <- struct{}{}:
+	default:
+	}
 }
 
 func (fp *FastPool) replenishAsync(lang string) {
@@ -394,16 +418,23 @@ func (fp *FastPool) spawnWorker(lang string) (*fastWorker, error) {
 		return nil, err
 	}
 
-	w := &fastWorker{lang: lang, port: port, dir: dir, cmd: cmd}
+	w := &fastWorker{
+		lang: lang,
+		port: port,
+		url:  fmt.Sprintf("http://127.0.0.1:%d/exec", port),
+		dir:  dir,
+		cmd:  cmd,
+	}
 	deadline := time.Now().Add(5 * time.Second)
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
 	for time.Now().Before(deadline) {
-		resp, err := fp.client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+		resp, err := fp.client.Get(healthURL)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			return w, nil
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	fp.killWorker(w)
 	return nil, fmt.Errorf("fast worker %s failed to become healthy", lang)

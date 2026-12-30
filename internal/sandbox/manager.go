@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cellbox/internal/policy"
@@ -33,35 +34,32 @@ type Manager struct {
 	driver       Driver
 	mu           sync.RWMutex
 	sandboxes    map[string]*Sandbox
-	lastActivity map[string]time.Time
+	lastActivity map[string]*atomic.Int64
 	maxSandboxes int
-	policy       *policy.Engine
+	policy       atomic.Pointer[policy.Engine]
 }
 
 // NewManager creates a Manager backed by the given Driver.
 func NewManager(driver Driver) *Manager {
 	eng, _ := policy.NewEngine(policy.DefaultPolicy())
-	return &Manager{
+	m := &Manager{
 		driver:       driver,
 		sandboxes:    make(map[string]*Sandbox),
-		lastActivity: make(map[string]time.Time),
+		lastActivity: make(map[string]*atomic.Int64),
 		maxSandboxes: DefaultMaxSandboxes,
-		policy:       eng,
 	}
+	m.policy.Store(eng)
+	return m
 }
 
 // SetPolicy attaches a policy Engine to the Manager.
 func (m *Manager) SetPolicy(e *policy.Engine) {
-	m.mu.Lock()
-	m.policy = e
-	m.mu.Unlock()
+	m.policy.Store(e)
 }
 
 // Policy returns the active policy Engine.
 func (m *Manager) Policy() *policy.Engine {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.policy
+	return m.policy.Load()
 }
 
 // SetMaxSandboxes sets the maximum number of concurrent sandboxes (0 = unlimited).
@@ -132,7 +130,9 @@ func (m *Manager) Create(ctx context.Context, cfg SandboxConfig) (*Sandbox, erro
 
 	m.mu.Lock()
 	m.sandboxes[sb.ID] = sb
-	m.lastActivity[sb.ID] = time.Now()
+	ts := &atomic.Int64{}
+	ts.Store(time.Now().UnixNano())
+	m.lastActivity[sb.ID] = ts
 	m.mu.Unlock()
 
 	return sb, nil
@@ -161,17 +161,17 @@ func (m *Manager) List() []*Sandbox {
 }
 
 func (m *Manager) touchAndWake(ctx context.Context, id string) (*Sandbox, error) {
-	m.mu.Lock()
+	m.mu.RLock()
 	sb, ok := m.sandboxes[id]
+	ts := m.lastActivity[id]
+	m.mu.RUnlock()
 	if !ok {
-		m.mu.Unlock()
 		return nil, fmt.Errorf("%w: %s", ErrSandboxNotFound, id)
 	}
-	m.lastActivity[id] = time.Now()
-	paused := sb.Status == "paused"
-	m.mu.Unlock()
-
-	if paused {
+	if ts != nil {
+		ts.Store(time.Now().UnixNano())
+	}
+	if sb.Status == "paused" {
 		if pauser, ok := m.driver.(Pauser); ok {
 			if err := pauser.Unpause(ctx, sb); err != nil {
 				return nil, err
@@ -455,9 +455,11 @@ func (m *Manager) pauseIdle(ctx context.Context, now time.Time, idleTimeout time
 	}
 	m.mu.RLock()
 	var toPause []*Sandbox
+	idleNano := idleTimeout.Nanoseconds()
+	nowNano := now.UnixNano()
 	for id, sb := range m.sandboxes {
 		if sb.Status == StatusRunning {
-			if last, ok := m.lastActivity[id]; ok && now.Sub(last) > idleTimeout {
+			if ts, ok := m.lastActivity[id]; ok && (nowNano-ts.Load()) > idleNano {
 				toPause = append(toPause, sb)
 			}
 		}

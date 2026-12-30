@@ -17,8 +17,9 @@ import (
 // CompileCache caches compiled native binaries keyed by SHA-256(language + code)
 // so repeated runs of compiled languages execute in milliseconds.
 type CompileCache struct {
-	dir string
-	mu  sync.Mutex
+	dir       string
+	knownBins sync.Map // key -> binPath (avoids os.Stat on cache hits)
+	keyLocks  sync.Map // key -> *sync.Mutex (parallelizes distinct compiles)
 }
 
 // NewCompileCache creates a CompileCache in os.TempDir()/cellbox-ccache.
@@ -55,24 +56,29 @@ func (cc *CompileCache) Run(ctx context.Context, lang, code string, timeout time
 	}
 	binPath := filepath.Join(cc.dir, key+ext)
 
-	if _, err := os.Stat(binPath); err != nil {
-		// Compile once under lock for this key.
-		cc.mu.Lock()
-		_, statErr := os.Stat(binPath)
-		if statErr != nil {
-			compileRes, cErr := cc.compile(runCtx, lang, code, binPath)
-			cc.mu.Unlock()
-			if cErr != nil {
-				return nil, true, cErr
+	if _, ok := cc.knownBins.Load(key); !ok {
+		if _, err := os.Stat(binPath); err != nil {
+			// Compile once under per-key lock so distinct programs compile in parallel.
+			lkAny, _ := cc.keyLocks.LoadOrStore(key, &sync.Mutex{})
+			lk := lkAny.(*sync.Mutex)
+			lk.Lock()
+			_, statErr := os.Stat(binPath)
+			if statErr != nil {
+				compileRes, cErr := cc.compile(runCtx, lang, code, binPath)
+				lk.Unlock()
+				if cErr != nil {
+					return nil, true, cErr
+				}
+				if compileRes != nil {
+					// Compilation failed; return compiler stderr directly.
+					compileRes.Duration = time.Since(start)
+					return compileRes, true, nil
+				}
+			} else {
+				lk.Unlock()
 			}
-			if compileRes != nil {
-				// Compilation failed; return compiler stderr directly.
-				compileRes.Duration = time.Since(start)
-				return compileRes, true, nil
-			}
-		} else {
-			cc.mu.Unlock()
 		}
+		cc.knownBins.Store(key, binPath)
 	}
 
 	cmd := exec.CommandContext(runCtx, binPath)

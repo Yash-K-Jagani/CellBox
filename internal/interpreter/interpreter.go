@@ -444,6 +444,11 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 	sbID := req.SandboxID
 	ephemeral := sbID == ""
 	drvName := r.mgr.Driver().Name()
+	if ephemeral {
+		if res, handled := evalNativeFast(spec.canonical, req.Code); handled {
+			return res, nil
+		}
+	}
 	if ephemeral && (drvName == "local" || drvName == "osbox") {
 		if r.fastPool != nil {
 			if res, handled, err := r.fastPool.Run(ctx, spec.canonical, req.Code, req.Timeout); handled {
