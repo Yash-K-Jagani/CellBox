@@ -174,6 +174,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/stats", s.handleSandboxStats)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/recording", s.handleGetRecording)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/replay/{seq}/fork", s.handleForkAtFrame)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/pause", s.handlePauseSandbox)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/unpause", s.handleUnpauseSandbox)
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}", s.handleDestroySandbox)
@@ -1491,6 +1492,62 @@ func (s *Server) handleGetRecording(w http.ResponseWriter, r *http.Request) {
 		"count":      len(frames),
 		"frames":     frames,
 	})
+}
+
+func (s *Server) handleForkAtFrame(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	seq, err := strconv.Atoi(r.PathValue("seq"))
+	if err != nil || seq <= 0 {
+		writeError(w, http.StatusBadRequest, errors.New("invalid frame sequence number"))
+		return
+	}
+	frames := s.recorder.Get(id)
+	if len(frames) == 0 {
+		writeError(w, http.StatusNotFound, errors.New("no recording found for sandbox"))
+		return
+	}
+	targetFrame, ok := s.recorder.GetFrame(id, seq)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Errorf("frame %d not found", seq))
+		return
+	}
+
+	var cfg sandbox.SandboxConfig
+	if orig, err := s.mgr.Get(id); err == nil {
+		cfg = orig.Config
+		cfg.ID = ""
+		cfg.WorkspaceHostPath = ""
+	}
+	forked, err := s.mgr.Create(r.Context(), cfg)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	if targetFrame.SnapshotID != "" {
+		if err := s.snaps.Restore(r.Context(), forked.ID, targetFrame.SnapshotID); err != nil {
+			_ = s.mgr.Destroy(r.Context(), forked.ID)
+			writeMappedError(w, err)
+			return
+		}
+	} else {
+		// Reconstruct workspace file writes up to target seq
+		for _, f := range frames {
+			if f.Seq > seq {
+				break
+			}
+			if f.Kind == "file_write" {
+				path, _ := f.Input["path"].(string)
+				content, _ := f.Input["content"].(string)
+				if path != "" {
+					_ = s.mgr.WriteFile(r.Context(), forked.ID, path, []byte(content), 0o644)
+				}
+			}
+		}
+	}
+
+	s.audit.Record(audit.Event{Action: "replay.fork", SandboxID: id, Detail: fmt.Sprintf("seq=%d -> %s", seq, forked.ID), Status: "ok"})
+	writeJSON(w, http.StatusCreated, map[string]any{"fork": forked, "seq": seq})
 }
 
 func (s *Server) handleBrowserAction(w http.ResponseWriter, r *http.Request) {

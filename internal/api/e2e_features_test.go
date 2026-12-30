@@ -126,6 +126,18 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 		t.Fatalf("recording failed: %d %v", code, rec)
 	}
 
+	// 3a2. Time-Travel Fork-at-Frame
+	code, ttFork := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/"+sbID+"/replay/1/fork", nil)
+	if code != http.StatusCreated {
+		t.Fatalf("fork at frame 1 failed: %d %v", code, ttFork)
+	}
+	ttID := ttFork["fork"].(map[string]any)["id"].(string)
+	code, ttFile := doJSON(t, cli, http.MethodGet, ts.URL+"/v1/sandboxes/"+ttID+"/files?path=/workspace/hello.txt", nil)
+	if code != http.StatusOK || ttFile["content"] != "hello-cellbox" {
+		t.Fatalf("time-travel forked file mismatch: %d %v", code, ttFile)
+	}
+	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/sandboxes/"+ttID, nil)
+
 	// 3a. Live Preview Port Forwarding Proxy
 	appSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"preview": "ok", "path": r.URL.Path})

@@ -275,6 +275,7 @@
             <button class="secondary" onclick="stepReplay(-1)">Prev</button>
             <button onclick="toggleReplayPlay()" id="replay-play-btn">Play</button>
             <button class="secondary" onclick="stepReplay(1)">Next</button>
+            <button onclick="forkAtReplayFrame()">Fork at Frame</button>
             <input type="range" id="replay-scrubber" min="0" max="0" value="0" oninput="renderReplayFrame()" style="flex:1;" />
             <span class="muted mono" id="replay-counter">0 / 0</span>
           </div>
@@ -640,6 +641,17 @@
         scrubber.value = cur + 1;
         renderReplayFrame();
       }, 650);
+    }
+    async function forkAtReplayFrame() {
+      if (!activeId || !replayFrames.length) return;
+      const idx = parseInt(document.getElementById("replay-scrubber").value || "0", 10);
+      const seq = replayFrames[idx].seq;
+      const res = await api(`/v1/sandboxes/${activeId}/replay/${seq}/fork`, { method: "POST" });
+      if (res.fork && res.fork.id) {
+        activeId = res.fork.id;
+        await refreshAll();
+        toast(`Forked ${res.fork.id} at frame #${seq}`);
+      }
     }
     async function loadFleet() {
       const data = await api("/v1/sandboxes/summary");

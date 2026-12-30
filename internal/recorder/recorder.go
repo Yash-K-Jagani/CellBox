@@ -12,6 +12,7 @@ type Frame struct {
 	Seq        int            `json:"seq"`
 	Timestamp  time.Time      `json:"timestamp"`
 	Kind       string         `json:"kind"` // exec, file_write, code_run
+	SnapshotID string         `json:"snapshot_id,omitempty"`
 	Input      map[string]any `json:"input,omitempty"`
 	Output     map[string]any `json:"output,omitempty"`
 	DurationMS int64          `json:"duration_ms"`
@@ -62,6 +63,18 @@ func (r *Recorder) Get(sandboxID string) []Frame {
 	out := make([]Frame, len(src))
 	copy(out, src)
 	return out
+}
+
+// GetFrame returns a single frame by sequence number.
+func (r *Recorder) GetFrame(sandboxID string, seq int) (Frame, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, f := range r.sessions[sandboxID] {
+		if f.Seq == seq {
+			return f, true
+		}
+	}
+	return Frame{}, false
 }
 
 // Clear removes all recorded frames for a sandbox.
