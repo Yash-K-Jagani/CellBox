@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -59,6 +60,10 @@ func main() {
 		cmdDaemon(ctx, os.Args[2:])
 	case "mcp":
 		cmdMCP(ctx, os.Args[2:])
+	case "mcp-config":
+		cmdMCPConfig(os.Args[2:])
+	case "fleet":
+		cmdFleet(ctx, os.Args[2:])
 	case "eval":
 		cmdEval(ctx, os.Args[2:])
 	case "sync":
@@ -85,6 +90,8 @@ Commands:
   code       Run a Python, JavaScript, or Bash snippet in a sandbox
   daemon     Start the CellBox Web UI, HTTP/SSE/WS API, warm pool, and egress proxy
   mcp        Start the CellBox MCP server over stdio
+  mcp-config Print MCP client JSON configuration for Claude/Cursor/Antigravity
+  fleet      Show live multi-sandbox fleet summary from a running CellBox daemon
   eval       Run a JSON eval suite across parallel sandboxes
   sync       Continuously sync a local directory to a running sandbox /workspace
   worker     Run a worker node that registers with a CellBox control-plane daemon
@@ -615,4 +622,89 @@ func cmdWorker(ctx context.Context, args []string) {
 	}()
 
 	cmdDaemon(ctx, []string{"--driver", *driverName, "--addr", *addr, "--max-sandboxes", fmt.Sprintf("%d", *maxSandboxes)})
+}
+
+func buildMCPConfigJSON(binPath, driver string) ([]byte, error) {
+	if binPath == "" {
+		binPath = "cellbox"
+	}
+	if driver == "" {
+		driver = "local"
+	}
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"cellbox": map[string]any{
+				"command": binPath,
+				"args":    []string{"mcp", "--driver", driver},
+			},
+		},
+	}
+	return json.MarshalIndent(cfg, "", "  ")
+}
+
+func cmdMCPConfig(args []string) {
+	fs := flag.NewFlagSet("mcp-config", flag.ExitOnError)
+	driverName := fs.String("driver", "local", "Sandbox driver (docker|local|os|wasm)")
+	_ = fs.Parse(args)
+	exe, _ := os.Executable()
+	out, err := buildMCPConfigJSON(exe, *driverName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp-config error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println(string(out))
+}
+
+func cmdFleet(ctx context.Context, args []string) {
+	fs := flag.NewFlagSet("fleet", flag.ExitOnError)
+	addr := fs.String("addr", "http://127.0.0.1:8080", "CellBox daemon URL")
+	apiKey := fs.String("api-key", os.Getenv("CELLBOX_API_KEY"), "API key")
+	_ = fs.Parse(args)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(*addr, "/")+"/v1/sandboxes/summary", nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fleet error: %v\n", err)
+		os.Exit(1)
+	}
+	if *apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+*apiKey)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fleet error: %v\n", err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		fmt.Fprintf(os.Stderr, "fleet error: API %d: %s\n", resp.StatusCode, strings.TrimSpace(string(b)))
+		os.Exit(1)
+	}
+	var sum struct {
+		Driver        string  `json:"driver"`
+		Total         int     `json:"total"`
+		Running       int     `json:"running"`
+		Paused        int     `json:"paused"`
+		TotalMemoryMB int64   `json:"total_memory_mb"`
+		TotalCPUs     float64 `json:"total_cpus"`
+		Sandboxes     []struct {
+			ID              string  `json:"id"`
+			Spec            string  `json:"spec"`
+			Profile         string  `json:"profile"`
+			Status          string  `json:"status"`
+			MemoryMB        int64   `json:"memory_mb"`
+			CPUs            float64 `json:"cpus"`
+			TTLRemainingSec int64   `json:"ttl_remaining_sec"`
+		} `json:"sandboxes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&sum); err != nil {
+		fmt.Fprintf(os.Stderr, "fleet decode error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("CellBox Fleet | driver=%s total=%d running=%d paused=%d mem=%dMB cpus=%.1f\n",
+		sum.Driver, sum.Total, sum.Running, sum.Paused, sum.TotalMemoryMB, sum.TotalCPUs)
+	for _, sb := range sum.Sandboxes {
+		fmt.Printf("  %-14s %-12s %-8s %4dMB %.1fCPU ttl=%ds\n",
+			sb.ID, sb.Spec, sb.Status, sb.MemoryMB, sb.CPUs, sb.TTLRemainingSec)
+	}
 }
