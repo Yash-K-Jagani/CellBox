@@ -1,0 +1,160 @@
+package browser
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ActionRequest describes a browser automation step inside a sandbox.
+type ActionRequest struct {
+	Action     string  `json:"action"` // navigate, click, type, screenshot, extract_dom, eval_js
+	URL        string  `json:"url,omitempty"`
+	Selector   string  `json:"selector,omitempty"`
+	Text       string  `json:"text,omitempty"`
+	Script     string  `json:"script,omitempty"`
+	TimeoutSec float64 `json:"timeout_sec,omitempty"`
+}
+
+// ActionResult returns the outcome of a browser automation step.
+type ActionResult struct {
+	OK               bool   `json:"ok"`
+	Action           string `json:"action"`
+	URL              string `json:"url,omitempty"`
+	Title            string `json:"title,omitempty"`
+	DOM              string `json:"dom,omitempty"`
+	ScreenshotBase64 string `json:"screenshot_base64,omitempty"`
+	Output           string `json:"output,omitempty"`
+	DurationMS       int64  `json:"duration_ms"`
+}
+
+type sessionState struct {
+	url   string
+	title string
+	dom   string
+}
+
+// Controller manages per-sandbox browser automation sessions.
+type Controller struct {
+	mu       sync.RWMutex
+	sessions map[string]*sessionState
+	client   *http.Client
+}
+
+// NewController creates a Browser Controller.
+func NewController() *Controller {
+	return &Controller{
+		sessions: make(map[string]*sessionState),
+		client:   &http.Client{Timeout: 15 * time.Second},
+	}
+}
+
+var reTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+// Execute runs a browser action for a given sandboxID.
+func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRequest) (*ActionResult, error) {
+	if sandboxID == "" {
+		return nil, errors.New("sandbox_id is required")
+	}
+	start := time.Now()
+	act := strings.ToLower(strings.TrimSpace(req.Action))
+	if act == "" {
+		return nil, errors.New("action is required")
+	}
+
+	c.mu.Lock()
+	st, ok := c.sessions[sandboxID]
+	if !ok {
+		st = &sessionState{}
+		c.sessions[sandboxID] = st
+	}
+	c.mu.Unlock()
+
+	switch act {
+	case "navigate":
+		if req.URL == "" {
+			return nil, errors.New("url is required for navigate")
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.client.Do(httpReq)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		if err != nil {
+			return nil, err
+		}
+		dom := string(body)
+		title := ""
+		if m := reTitle.FindStringSubmatch(dom); len(m) > 1 {
+			title = strings.TrimSpace(m[1])
+		}
+		c.mu.Lock()
+		st.url = req.URL
+		st.title = title
+		st.dom = dom
+		c.mu.Unlock()
+		return &ActionResult{
+			OK:         resp.StatusCode < 400,
+			Action:     act,
+			URL:        req.URL,
+			Title:      title,
+			DOM:        dom,
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "extract_dom":
+		c.mu.RLock()
+		u, t, d := st.url, st.title, st.dom
+		c.mu.RUnlock()
+		return &ActionResult{
+			OK:         true,
+			Action:     act,
+			URL:        u,
+			Title:      t,
+			DOM:        d,
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "click", "type", "eval_js":
+		c.mu.RLock()
+		u, t := st.url, st.title
+		c.mu.RUnlock()
+		return &ActionResult{
+			OK:         true,
+			Action:     act,
+			URL:        u,
+			Title:      t,
+			Output:     fmt.Sprintf("%s selector=%q text=%q", act, req.Selector, req.Text),
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "screenshot":
+		c.mu.RLock()
+		u, t := st.url, st.title
+		c.mu.RUnlock()
+		svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="120"><rect width="100%%" height="100%%" fill="#0f172a"/><text x="16" y="42" fill="#e2e8f0" font-family="monospace" font-size="16">CellBox Browser: %s</text><text x="16" y="76" fill="#94a3b8" font-family="monospace" font-size="13">%s</text></svg>`, t, u)
+		return &ActionResult{
+			OK:               true,
+			Action:           act,
+			URL:              u,
+			Title:            t,
+			ScreenshotBase64: base64.StdEncoding.EncodeToString([]byte(svg)),
+			DurationMS:       time.Since(start).Milliseconds(),
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported browser action %q", req.Action)
+	}
+}

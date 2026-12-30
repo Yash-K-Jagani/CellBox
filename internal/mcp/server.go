@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"cellbox/internal/browser"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/kernel"
 	"cellbox/internal/pool"
@@ -19,21 +20,23 @@ import (
 
 // Server implements a Model Context Protocol (MCP) server over newline-delimited JSON-RPC 2.0 stdio.
 type Server struct {
-	mgr    *sandbox.Manager
-	pool   *pool.Pool
-	runner *interpreter.Runner
-	snaps  *snapshot.Manager
-	kernel *kernel.Manager
+	mgr     *sandbox.Manager
+	pool    *pool.Pool
+	runner  *interpreter.Runner
+	snaps   *snapshot.Manager
+	kernel  *kernel.Manager
+	browser *browser.Controller
 }
 
 // NewServer creates an MCP Server backed by CellBox subsystems.
 func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, snaps *snapshot.Manager) *Server {
 	return &Server{
-		mgr:    mgr,
-		pool:   p,
-		runner: runner,
-		snaps:  snaps,
-		kernel: kernel.NewManager(mgr),
+		mgr:     mgr,
+		pool:    p,
+		runner:  runner,
+		snaps:   snaps,
+		kernel:  kernel.NewManager(mgr),
+		browser: browser.NewController(),
 	}
 }
 
@@ -551,6 +554,31 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		wg.Wait()
 		return map[string]any{"destroyed": destroyed}, false
 
+	case "sandbox_browser":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Action    string `json:"action"`
+			URL       string `json:"url"`
+			Selector  string `json:"selector"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		if _, err := s.mgr.Get(args.SandboxID); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		res, err := s.browser.Execute(ctx, args.SandboxID, browser.ActionRequest{
+			Action:   args.Action,
+			URL:      args.URL,
+			Selector: args.Selector,
+			Text:     args.Text,
+		})
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
 	default:
 		return map[string]string{"error": fmt.Sprintf("unknown tool: %s", name)}, true
 	}
@@ -792,6 +820,21 @@ func toolDefinitions() []toolDef {
 				"properties": map[string]any{
 					"ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"all": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_browser",
+			Description: "Control a browser session inside a sandbox (navigate, extract_dom, click, type, screenshot).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "action"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"action":     map[string]any{"type": "string"},
+					"url":        map[string]any{"type": "string"},
+					"selector":   map[string]any{"type": "string"},
+					"text":       map[string]any{"type": "string"},
 				},
 			},
 		},

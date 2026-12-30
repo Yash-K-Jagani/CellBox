@@ -183,6 +183,7 @@
           <button class="tab" onclick="setTab('audit', this)">Audit Log</button>
           <button class="tab" onclick="setTab('replay', this)">Replay</button>
           <button class="tab" onclick="setTab('fleet', this)">Fleet</button>
+          <button class="tab" onclick="setTab('browser', this)">Browser</button>
         </div>
 
         <div id="tab-shell">
@@ -295,6 +296,16 @@
           <pre class="terminal" id="fleet-out" style="margin-top:8px;"></pre>
         </div>
 
+        <div id="tab-browser" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <input id="browser-url" class="mono" placeholder="https://example.com" value="https://example.com" />
+            <button onclick="runBrowserAction('navigate')">Navigate</button>
+            <button class="secondary" onclick="runBrowserAction('extract_dom')">Extract DOM</button>
+            <button class="secondary" onclick="runBrowserAction('screenshot')">Screenshot</button>
+          </div>
+          <pre class="terminal" id="browser-out"></pre>
+        </div>
+
         <div id="tab-eval" style="display:none;">
           <div class="row" style="margin-bottom:8px;">
             <button onclick="runEvalSuite()">Run Eval Suite</button>
@@ -358,7 +369,7 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","eval","control","audit","replay","fleet"].forEach(t => {
+      ["shell","tty","code","files","eval","control","audit","replay","fleet","browser"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
@@ -642,6 +653,12 @@
       await refreshAll();
       await loadFleet();
     }
+    async function runBrowserAction(action) {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const url = document.getElementById("browser-url").value;
+      const res = await api(`/v1/sandboxes/${activeId}/browser`, { method: "POST", body: JSON.stringify({ action, url }) });
+      document.getElementById("browser-out").textContent = JSON.stringify(res, null, 2);
+    }
     async function batchExecAll() {
       const shell = document.getElementById("fleet-cmd").value;
       const res = await api("/v1/sandboxes/batch", { method: "POST", body: JSON.stringify({ action: "exec", all: true, shell }) });
@@ -652,6 +669,12 @@
       activeId = null;
       await refreshAll();
       await loadFleet();
+    }
+    async function runBrowserAction(action) {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const url = document.getElementById("browser-url").value;
+      const res = await api(`/v1/sandboxes/${activeId}/browser`, { method: "POST", body: JSON.stringify({ action, url }) });
+      document.getElementById("browser-out").textContent = JSON.stringify(res, null, 2);
     }
     loadSpecs().then(refreshAll);
   </script>

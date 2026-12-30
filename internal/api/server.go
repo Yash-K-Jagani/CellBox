@@ -14,6 +14,7 @@ import (
 
 	"cellbox/internal/audit"
 	"cellbox/internal/auth"
+	"cellbox/internal/browser"
 	"cellbox/internal/cluster"
 	"cellbox/internal/eval"
 	"cellbox/internal/events"
@@ -39,6 +40,7 @@ type Server struct {
 	templates *snapshot.TemplateStore
 	volumes   *volume.Manager
 	recorder  *recorder.Recorder
+	browser   *browser.Controller
 	kernel    *kernel.Manager
 	eval      *eval.Runner
 	cluster         *cluster.Registry
@@ -63,6 +65,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		templates:       snapshot.NewTemplateStore(snaps),
 		volumes:         volume.NewManager(""),
 		recorder:        recorder.NewRecorder(),
+		browser:         browser.NewController(),
 		kernel:          kernel.NewManager(mgr),
 		eval:            eval.NewRunner(mgr),
 		cluster:         cluster.NewRegistry(),
@@ -183,6 +186,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/apply", s.handleGitApply)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/clone", s.handleGitClone)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/browser", s.handleBrowserAction)
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
 	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
 	s.mux.HandleFunc("POST /v1/templates", s.handleSaveTemplate)
@@ -1457,6 +1461,26 @@ func (s *Server) handleGetRecording(w http.ResponseWriter, r *http.Request) {
 		"count":      len(frames),
 		"frames":     frames,
 	})
+}
+
+func (s *Server) handleBrowserAction(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.mgr.Get(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	var req browser.ActionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.browser.Execute(r.Context(), id, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "browser." + res.Action, SandboxID: id, Detail: res.URL, Status: "ok", DurationMS: res.DurationMS})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func writeMappedError(w http.ResponseWriter, err error) {
