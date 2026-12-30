@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from cellbox import CellBoxClient, CellBoxError
-from cellbox.integrations import CellBoxToolkit
+from cellbox.integrations import CellBoxADKToolset, CellBoxLangChainTools, CellBoxToolkit
 
 
 class _FakeResp(io.BytesIO):
@@ -55,6 +55,28 @@ class TestCellBoxPythonSDK(unittest.TestCase):
         self.assertEqual(len(tk.as_callables()), 4)
         out = json.loads(tk.dispatch("run_shell", '{"command": "ls"}'))
         self.assertEqual(out["stdout"], "ls")
+
+    def test_langchain_and_adk_integrations(self):
+        class DummySB:
+            def exec(self, shell=None):
+                return {"exit_code": 0, "stdout": f"sh:{shell}"}
+            def kernel_exec(self, lang, code):
+                return {"stdout": f"{lang}:{code}"}
+            def read_file(self, path):
+                return f"read:{path}"
+            def write_file(self, path, content):
+                return {"status": "ok", "path": path, "bytes": len(content)}
+
+        sb = DummySB()
+        lc_tools = CellBoxLangChainTools(sb).to_langchain_tools()
+        self.assertEqual(len(lc_tools), 4)
+        shell_out = json.loads(lc_tools[0].invoke({"command": "pwd"}))
+        self.assertEqual(shell_out["stdout"], "sh:pwd")
+
+        adk_tools = CellBoxADKToolset(sb).as_adk_tools()
+        self.assertEqual(len(adk_tools), 4)
+        self.assertEqual(adk_tools[1]("python", "1+1")["stdout"], "python:1+1")
+        self.assertEqual(adk_tools[2]("/workspace/a.txt")["content"], "read:/workspace/a.txt")
 
 
 if __name__ == "__main__":
