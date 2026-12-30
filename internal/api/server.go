@@ -24,6 +24,7 @@ import (
 	"cellbox/internal/interpreter"
 	"cellbox/internal/kernel"
 	"cellbox/internal/metering"
+	"cellbox/internal/pkgcache"
 	"cellbox/internal/policy"
 	"cellbox/internal/pool"
 	"cellbox/internal/proxy"
@@ -44,6 +45,7 @@ type Server struct {
 	templates *snapshot.TemplateStore
 	volumes   *volume.Manager
 	vault     *vault.Store
+	pkgcache  *pkgcache.Store
 	recorder  *recorder.Recorder
 	browser   *browser.Controller
 	kernel    *kernel.Manager
@@ -70,6 +72,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		templates:       snapshot.NewTemplateStore(snaps),
 		volumes:         volume.NewManager(""),
 		vault:           vault.NewStore(),
+		pkgcache:        pkgcache.NewStore(""),
 		recorder:        recorder.NewRecorder(),
 		browser:         browser.NewController(),
 		kernel:          kernel.NewManager(mgr),
@@ -208,6 +211,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/secrets", s.handleSetSecret)
 	s.mux.HandleFunc("GET /v1/secrets", s.handleListSecrets)
 	s.mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleDeleteSecret)
+	s.mux.HandleFunc("GET /v1/pkgcache/stats", s.handlePkgCacheStats)
+	s.mux.HandleFunc("PUT /v1/pkgcache/{ecosystem}/{key}", s.handlePkgCachePut)
+	s.mux.HandleFunc("GET /v1/pkgcache/{ecosystem}/{key}", s.handlePkgCacheGet)
 	s.mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
 	s.mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
 	s.mux.HandleFunc("DELETE /v1/webhooks/{id}", s.handleDeleteWebhook)
@@ -1654,6 +1660,42 @@ func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "name": name})
+}
+
+func (s *Server) handlePkgCacheStats(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.pkgcache.Stats())
+}
+
+func (s *Server) handlePkgCachePut(w http.ResponseWriter, r *http.Request) {
+	eco := r.PathValue("ecosystem")
+	key := r.PathValue("key")
+	data, err := io.ReadAll(io.LimitReader(r.Body, 64*1024*1024))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.pkgcache.Put(eco, key, data); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ecosystem": eco, "key": key, "bytes": len(data)})
+}
+
+func (s *Server) handlePkgCacheGet(w http.ResponseWriter, r *http.Request) {
+	eco := r.PathValue("ecosystem")
+	key := r.PathValue("key")
+	data, err := s.pkgcache.Get(eco, key)
+	if err != nil {
+		if errors.Is(err, pkgcache.ErrCacheMiss) {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func writeMappedError(w http.ResponseWriter, err error) {

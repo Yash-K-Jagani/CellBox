@@ -1,0 +1,5 @@
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git curl build-essential && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir numpy pandas scipy scikit-learn torch --extra-index-url https://download.pytorch.org/whl/cpu
+WORKDIR /workspace
+CMD ["sleep", "infinity"]

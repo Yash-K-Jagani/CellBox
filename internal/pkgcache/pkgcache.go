@@ -1,0 +1,84 @@
+package pkgcache
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+var ErrCacheMiss = errors.New("package cache miss")
+
+// Stats reports package cache hits, misses, and stored entries.
+type Stats struct {
+	Dir     string `json:"dir"`
+	Entries int    `json:"entries"`
+	Hits    int64  `json:"hits"`
+	Misses  int64  `json:"misses"`
+}
+
+// Store provides a shared disk-backed package artifact cache across sandboxes.
+type Store struct {
+	dir    string
+	mu     sync.RWMutex
+	hits   atomic.Int64
+	misses atomic.Int64
+}
+
+// NewStore creates a package cache store in dir (defaults to TempDir/cellbox-pkgcache).
+func NewStore(dir string) *Store {
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "cellbox-pkgcache")
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	return &Store{dir: dir}
+}
+
+func (s *Store) keyPath(ecosystem, key string) string {
+	eco := strings.ToLower(strings.TrimSpace(ecosystem))
+	sum := sha256.Sum256([]byte(eco + "\x00" + key))
+	return filepath.Join(s.dir, eco+"_"+hex.EncodeToString(sum[:16])+".bin")
+}
+
+// Put stores a package artifact in the shared cache.
+func (s *Store) Put(ecosystem, key string, data []byte) error {
+	if ecosystem == "" || key == "" {
+		return errors.New("ecosystem and key are required")
+	}
+	p := s.keyPath(ecosystem, key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return os.WriteFile(p, data, 0o644)
+}
+
+// Get retrieves a cached package artifact.
+func (s *Store) Get(ecosystem, key string) ([]byte, error) {
+	p := s.keyPath(ecosystem, key)
+	s.mu.RLock()
+	data, err := os.ReadFile(p)
+	s.mu.RUnlock()
+	if err != nil {
+		s.misses.Add(1)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrCacheMiss
+		}
+		return nil, err
+	}
+	s.hits.Add(1)
+	return data, nil
+}
+
+// Stats returns cache hit/miss counts and total entries.
+func (s *Store) Stats() Stats {
+	entries, _ := os.ReadDir(s.dir)
+	return Stats{
+		Dir:     s.dir,
+		Entries: len(entries),
+		Hits:    s.hits.Load(),
+		Misses:  s.misses.Load(),
+	}
+}
