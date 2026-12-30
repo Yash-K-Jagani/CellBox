@@ -26,6 +26,7 @@ import (
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
 	"cellbox/internal/ui"
+	"cellbox/internal/volume"
 )
 
 // Server exposes CellBox over HTTP/JSON, SSE, and the embedded Web Dashboard.
@@ -35,6 +36,7 @@ type Server struct {
 	runner *interpreter.Runner
 	snaps     *snapshot.Manager
 	templates *snapshot.TemplateStore
+	volumes   *volume.Manager
 	kernel    *kernel.Manager
 	eval      *eval.Runner
 	cluster         *cluster.Registry
@@ -57,6 +59,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		runner:          runner,
 		snaps:           snaps,
 		templates:       snapshot.NewTemplateStore(snaps),
+		volumes:         volume.NewManager(""),
 		kernel:          kernel.NewManager(mgr),
 		eval:            eval.NewRunner(mgr),
 		cluster:         cluster.NewRegistry(),
@@ -178,6 +181,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
 	s.mux.HandleFunc("POST /v1/templates", s.handleSaveTemplate)
 	s.mux.HandleFunc("GET /v1/templates", s.handleListTemplates)
+	s.mux.HandleFunc("POST /v1/volumes", s.handleCreateVolume)
+	s.mux.HandleFunc("GET /v1/volumes", s.handleListVolumes)
+	s.mux.HandleFunc("DELETE /v1/volumes/{id}", s.handleDeleteVolume)
 	s.mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
 	s.mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
 	s.mux.HandleFunc("DELETE /v1/webhooks/{id}", s.handleDeleteWebhook)
@@ -339,6 +345,15 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	if cfg.Volume != "" && cfg.WorkspaceHostPath == "" {
+		vol, vErr := s.volumes.Get(cfg.Volume)
+		if vErr != nil {
+			writeMappedError(w, vErr)
+			return
+		}
+		cfg.WorkspaceHostPath = vol.HostPath
 	}
 
 	start := time.Now()
@@ -721,6 +736,35 @@ func (s *Server) handleSaveTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"templates": s.templates.List()})
+}
+
+func (s *Server) handleCreateVolume(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	vol, err := s.volumes.Create(body.Name)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, vol)
+}
+
+func (s *Server) handleListVolumes(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"volumes": s.volumes.List()})
+}
+
+func (s *Server) handleDeleteVolume(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.volumes.Delete(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
 }
 
 func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
@@ -1176,8 +1220,10 @@ func (s *Server) handleRunCode(w http.ResponseWriter, r *http.Request) {
 
 func writeMappedError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound), errors.Is(err, snapshot.ErrTemplateNotFound):
+	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound), errors.Is(err, snapshot.ErrTemplateNotFound), errors.Is(err, volume.ErrVolumeNotFound):
 		writeError(w, http.StatusNotFound, err)
+	case errors.Is(err, volume.ErrVolumeExists):
+		writeError(w, http.StatusConflict, err)
 	case errors.Is(err, sandbox.ErrInvalidRequest), errors.Is(err, sandbox.ErrUnsafePath):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, policy.ErrPolicyDenied):

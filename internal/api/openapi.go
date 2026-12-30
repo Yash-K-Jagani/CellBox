@@ -38,6 +38,8 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 			"/v1/code/run":                           map[string]any{"post": map[string]any{"summary": "Run code snippet"}},
 			"/v1/eval":                               map[string]any{"post": map[string]any{"summary": "Run parallel eval suite"}},
 			"/v1/templates":                          map[string]any{"get": map[string]any{"summary": "List environment templates"}, "post": map[string]any{"summary": "Save environment template"}},
+			"/v1/volumes":                            map[string]any{"get": map[string]any{"summary": "List persistent volumes"}, "post": map[string]any{"summary": "Create persistent volume"}},
+			"/v1/volumes/{id}":                       map[string]any{"delete": map[string]any{"summary": "Delete persistent volume"}},
 			"/v1/webhooks":                           map[string]any{"get": map[string]any{"summary": "List webhooks"}, "post": map[string]any{"summary": "Register webhook"}},
 			"/v1/webhooks/{id}":                      map[string]any{"delete": map[string]any{"summary": "Delete webhook"}},
 			"/v1/auth/keys":                          map[string]any{"get": map[string]any{"summary": "List scoped API keys"}, "post": map[string]any{"summary": "Issue scoped API key"}},

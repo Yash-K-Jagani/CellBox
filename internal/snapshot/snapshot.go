@@ -38,8 +38,16 @@ type storedSnapshot struct {
 type Manager struct {
 	sbMgr    *sandbox.Manager
 	storeDir string
+	remote   RemoteStore
 	mu       sync.RWMutex
 	snaps    map[string]*storedSnapshot
+}
+
+// SetRemoteStore attaches an off-node RemoteStore (e.g. S3/MinIO) for cross-node snapshot replication.
+func (m *Manager) SetRemoteStore(r RemoteStore) {
+	m.mu.Lock()
+	m.remote = r
+	m.mu.Unlock()
 }
 
 // NewManager creates a snapshot Manager. If storeDir is empty, snapshots are kept in memory.
@@ -97,7 +105,14 @@ func (m *Manager) Create(ctx context.Context, sandboxID, label string) (*Snapsho
 
 	m.mu.Lock()
 	m.snaps[id] = entry
+	remote := m.remote
 	m.mu.Unlock()
+
+	if remote != nil {
+		if err := remote.Put(ctx, id+".tar.gz", compressed.Bytes()); err != nil {
+			return nil, fmt.Errorf("upload snapshot to remote store: %w", err)
+		}
+	}
 
 	return &meta, nil
 }
@@ -106,20 +121,28 @@ func (m *Manager) Create(ctx context.Context, sandboxID, label string) (*Snapsho
 func (m *Manager) Restore(ctx context.Context, sandboxID, snapshotID string) error {
 	m.mu.RLock()
 	entry, ok := m.snaps[snapshotID]
+	remote := m.remote
 	m.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrSnapshotNotFound, snapshotID)
-	}
 
 	var raw []byte
-	if entry.path != "" {
-		b, err := os.ReadFile(entry.path)
+	if ok {
+		if entry.path != "" {
+			b, err := os.ReadFile(entry.path)
+			if err != nil {
+				return fmt.Errorf("read snapshot file: %w", err)
+			}
+			raw = b
+		} else {
+			raw = entry.data
+		}
+	} else if remote != nil {
+		b, err := remote.Get(ctx, snapshotID+".tar.gz")
 		if err != nil {
-			return fmt.Errorf("read snapshot file: %w", err)
+			return fmt.Errorf("%w: %s", ErrSnapshotNotFound, snapshotID)
 		}
 		raw = b
 	} else {
-		raw = entry.data
+		return fmt.Errorf("%w: %s", ErrSnapshotNotFound, snapshotID)
 	}
 
 	gr, err := gzip.NewReader(bytes.NewReader(raw))

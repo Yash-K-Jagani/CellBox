@@ -47,6 +47,7 @@ type SandboxConfig struct {
 	Profile           string            `json:"profile,omitempty"`
 	Template          string            `json:"template,omitempty"`
 	Image             string            `json:"image,omitempty"`
+	Volume            string            `json:"volume,omitempty"`
 	WorkspaceHostPath string            `json:"workspace_host_path,omitempty"`
 	NetworkMode       string            `json:"network_mode,omitempty"`
 	AllowedDomains    []string          `json:"allowed_domains,omitempty"`
