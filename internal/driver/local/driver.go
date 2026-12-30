@@ -43,6 +43,9 @@ func (d *Driver) Create(ctx context.Context, cfg sandbox.SandboxConfig) (*sandbo
 			return nil, fmt.Errorf("create local workspace: %w", err)
 		}
 	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
 	d.mu.Lock()
 	d.dirs[cfg.ID] = dir
 	d.mu.Unlock()
@@ -75,9 +78,8 @@ func (d *Driver) resolvePath(sb *sandbox.Sandbox, containerPath string) (string,
 	rel := strings.TrimPrefix(cleaned, sandbox.DefaultWorkspaceDir)
 	rel = strings.TrimPrefix(rel, "/")
 	target := filepath.Join(root, filepath.FromSlash(rel))
-	absRoot, _ := filepath.Abs(root)
 	absTarget, _ := filepath.Abs(target)
-	if absTarget != absRoot && !strings.HasPrefix(absTarget, absRoot+string(filepath.Separator)) {
+	if absTarget != root && !strings.HasPrefix(absTarget, root+string(filepath.Separator)) {
 		return "", fmt.Errorf("%w: escapes local workspace", sandbox.ErrUnsafePath)
 	}
 	return absTarget, nil

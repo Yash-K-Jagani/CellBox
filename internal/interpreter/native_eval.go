@@ -9,8 +9,11 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"io"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -139,8 +142,153 @@ func evalNativeFast(lang, code string) (*CodeResult, bool) {
 			Stdout:    buf.String(),
 			Duration:  time.Since(start),
 		}, true
+
+	case "markdown":
+		var out strings.Builder
+		for _, rawLine := range strings.Split(strings.TrimSpace(code), "\n") {
+			line := strings.TrimSpace(rawLine)
+			switch {
+			case strings.HasPrefix(line, "### "):
+				out.WriteString("<h3>" + line[4:] + "</h3>\n")
+			case strings.HasPrefix(line, "## "):
+				out.WriteString("<h2>" + line[3:] + "</h2>\n")
+			case strings.HasPrefix(line, "# "):
+				out.WriteString("<h1>" + line[2:] + "</h1>\n")
+			case line != "":
+				out.WriteString("<p>" + line + "</p>\n")
+			}
+		}
+		return &CodeResult{
+			SandboxID: "native-markdown",
+			Language:  "markdown",
+			ExitCode:  0,
+			Stdout:    out.String(),
+			Duration:  time.Since(start),
+		}, true
+
+	case "html":
+		reScript := regexp.MustCompile(`(?is)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>`)
+		cleaned := reScript.ReplaceAllString(code, "")
+		reOnAttr := regexp.MustCompile(`(?i)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
+		cleaned = reOnAttr.ReplaceAllString(cleaned, "")
+		return &CodeResult{
+			SandboxID: "native-html",
+			Language:  "html",
+			ExitCode:  0,
+			Stdout:    cleaned + "\n",
+			Duration:  time.Since(start),
+		}, true
+
+	case "regex":
+		parts := strings.SplitN(code, "\n", 2)
+		pat := strings.TrimSpace(parts[0])
+		text := ""
+		if len(parts) > 1 {
+			text = parts[1]
+		}
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			return nil, false
+		}
+		matches := re.FindAllString(text, -1)
+		if matches == nil {
+			matches = []string{}
+		}
+		out, _ := json.Marshal(map[string]any{"count": len(matches), "matches": matches})
+		return &CodeResult{
+			SandboxID: "native-regex",
+			Language:  "regex",
+			ExitCode:  0,
+			Stdout:    string(out) + "\n",
+			Duration:  time.Since(start),
+		}, true
+
+	case "diff":
+		var adds, dels int
+		for _, line := range strings.Split(code, "\n") {
+			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+				adds++
+			} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+				dels++
+			}
+		}
+		return &CodeResult{
+			SandboxID: "native-diff",
+			Language:  "diff",
+			ExitCode:  0,
+			Stdout:    fmt.Sprintf("additions=%d deletions=%d\n%s\n", adds, dels, strings.TrimSpace(code)),
+			Duration:  time.Since(start),
+		}, true
+
+	case "xml":
+		root, err := parseXMLNode(strings.NewReader(strings.TrimSpace(code)))
+		if err != nil {
+			return nil, false
+		}
+		out, _ := json.MarshalIndent(root, "", "  ")
+		return &CodeResult{
+			SandboxID: "native-xml",
+			Language:  "xml",
+			ExitCode:  0,
+			Stdout:    string(out) + "\n",
+			Duration:  time.Since(start),
+		}, true
 	}
 	return nil, false
+}
+
+type xmlNode struct {
+	Tag      string            `json:"tag"`
+	Attrs    map[string]string `json:"attrs,omitempty"`
+	Text     string            `json:"text,omitempty"`
+	Children []*xmlNode        `json:"children,omitempty"`
+}
+
+func parseXMLNode(r io.Reader) (*xmlNode, error) {
+	dec := xml.NewDecoder(r)
+	var stack []*xmlNode
+	var root *xmlNode
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			n := &xmlNode{Tag: t.Name.Local}
+			if len(t.Attr) > 0 {
+				n.Attrs = make(map[string]string, len(t.Attr))
+				for _, a := range t.Attr {
+					n.Attrs[a.Name.Local] = a.Value
+				}
+			}
+			if len(stack) > 0 {
+				parent := stack[len(stack)-1]
+				parent.Children = append(parent.Children, n)
+			} else {
+				root = n
+			}
+			stack = append(stack, n)
+		case xml.CharData:
+			if len(stack) > 0 {
+				txt := strings.TrimSpace(string(t))
+				if txt != "" {
+					stack[len(stack)-1].Text += txt
+				}
+			}
+		case xml.EndElement:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	if root == nil {
+		return nil, fmt.Errorf("empty xml")
+	}
+	return root, nil
 }
 
 // mathParser is a fast recursive-descent evaluator for single-line arithmetic expressions.
