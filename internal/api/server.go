@@ -34,6 +34,7 @@ import (
 	"cellbox/internal/ui"
 	"cellbox/internal/vault"
 	"cellbox/internal/volume"
+	"cellbox/internal/workflow"
 )
 
 // Server exposes CellBox over HTTP/JSON, SSE, and the embedded Web Dashboard.
@@ -50,6 +51,7 @@ type Server struct {
 	browser   *browser.Controller
 	kernel    *kernel.Manager
 	eval      *eval.Runner
+	workflows *workflow.Runner
 	cluster         *cluster.Registry
 	router          *cluster.Router
 	clusterSchedule bool
@@ -77,6 +79,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		browser:         browser.NewController(),
 		kernel:          kernel.NewManager(mgr),
 		eval:            eval.NewRunner(mgr),
+		workflows:       workflow.NewRunner(mgr, runner),
 		cluster:         cluster.NewRegistry(),
 		router:          cluster.NewRouter(),
 		webhooks:        events.NewBus(),
@@ -203,6 +206,7 @@ func (s *Server) routes() {
 	}
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
 	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
+	s.mux.HandleFunc("POST /v1/workflows", s.handleRunWorkflow)
 	s.mux.HandleFunc("POST /v1/templates", s.handleSaveTemplate)
 	s.mux.HandleFunc("GET /v1/templates", s.handleListTemplates)
 	s.mux.HandleFunc("POST /v1/volumes", s.handleCreateVolume)
@@ -1662,6 +1666,21 @@ func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "name": name})
+}
+
+func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
+	var wf workflow.Workflow
+	if err := json.NewDecoder(r.Body).Decode(&wf); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	rep, err := s.workflows.Run(r.Context(), wf)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "workflow.run", Detail: wf.Name, Status: "ok", DurationMS: rep.DurationMS})
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (s *Server) handlePkgCacheStats(w http.ResponseWriter, r *http.Request) {

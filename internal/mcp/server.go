@@ -16,6 +16,7 @@ import (
 	"cellbox/internal/pool"
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
+	"cellbox/internal/workflow"
 )
 
 // Server implements a Model Context Protocol (MCP) server over newline-delimited JSON-RPC 2.0 stdio.
@@ -554,6 +555,17 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		wg.Wait()
 		return map[string]any{"destroyed": destroyed}, false
 
+	case "sandbox_run_workflow":
+		var wf workflow.Workflow
+		if err := json.Unmarshal(rawArgs, &wf); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		rep, err := workflow.NewRunner(s.mgr, s.runner).Run(ctx, wf)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return rep, false
+
 	case "sandbox_browser":
 		var args struct {
 			SandboxID string `json:"sandbox_id"`
@@ -820,6 +832,18 @@ func toolDefinitions() []toolDef {
 				"properties": map[string]any{
 					"ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"all": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_run_workflow",
+			Description: "Execute a multi-step DAG workflow across CellBox sandboxes in parallel waves.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"steps"},
+				"properties": map[string]any{
+					"name":  map[string]any{"type": "string"},
+					"steps": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 				},
 			},
 		},
