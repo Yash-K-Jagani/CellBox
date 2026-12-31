@@ -310,6 +310,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/policy", s.handleGetPolicy)
 	s.mux.HandleFunc("PUT /v1/policy", s.handleSetPolicy)
 	s.mux.HandleFunc("GET /v1/stats", s.handleStats)
+	s.mux.HandleFunc("GET /v1/events/ws", s.handleEventsWS)
 	s.mux.HandleFunc("POST /v1/state/save", s.handleSaveState)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)

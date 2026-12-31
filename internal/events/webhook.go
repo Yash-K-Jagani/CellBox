@@ -34,16 +34,37 @@ type Subscription struct {
 
 // Bus manages webhook subscriptions and asynchronous HMAC-signed delivery.
 type Bus struct {
-	mu     sync.RWMutex
-	subs   map[string]Subscription
-	client *http.Client
+	mu       sync.RWMutex
+	subs     map[string]Subscription
+	watchers map[int]chan Event
+	nextWID  int
+	client   *http.Client
 }
 
 // NewBus creates a webhook event Bus.
 func NewBus() *Bus {
 	return &Bus{
-		subs:   make(map[string]Subscription),
-		client: &http.Client{Timeout: 5 * time.Second},
+		subs:     make(map[string]Subscription),
+		watchers: make(map[int]chan Event),
+		client:   &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+// Watch subscribes a live in-process listener (e.g. WebSocket client) to all emitted events.
+func (b *Bus) Watch() (<-chan Event, func()) {
+	ch := make(chan Event, 64)
+	b.mu.Lock()
+	id := b.nextWID
+	b.nextWID++
+	b.watchers[id] = ch
+	b.mu.Unlock()
+	return ch, func() {
+		b.mu.Lock()
+		if c, ok := b.watchers[id]; ok {
+			delete(b.watchers, id)
+			close(c)
+		}
+		b.mu.Unlock()
 	}
 }
 
@@ -87,10 +108,31 @@ func (b *Bus) List() []Subscription {
 // Emit dispatches an event asynchronously to all matching subscribers.
 func (b *Bus) Emit(eventType, sandboxID string, data any) {
 	b.mu.RLock()
-	if len(b.subs) == 0 {
+	hasSubs := len(b.subs) > 0
+	hasWatchers := len(b.watchers) > 0
+	if !hasSubs && !hasWatchers {
 		b.mu.RUnlock()
 		return
 	}
+	ev := Event{
+		ID:        newID("evt"),
+		Type:      eventType,
+		Timestamp: time.Now().UTC(),
+		SandboxID: sandboxID,
+		Data:      data,
+	}
+	for _, wch := range b.watchers {
+		select {
+		case wch <- ev:
+		default:
+		}
+	}
+	if !hasSubs {
+		b.mu.RUnlock()
+		return
+	}
+	b.mu.RUnlock()
+	b.mu.RLock()
 	targets := make([]Subscription, 0, len(b.subs))
 	for _, s := range b.subs {
 		if matchesEvent(s.Events, eventType) {
@@ -103,13 +145,6 @@ func (b *Bus) Emit(eventType, sandboxID string, data any) {
 		return
 	}
 
-	ev := Event{
-		ID:        newID("evt"),
-		Type:      eventType,
-		Timestamp: time.Now(),
-		SandboxID: sandboxID,
-		Data:      data,
-	}
 	body, err := json.Marshal(ev)
 	if err != nil {
 		return

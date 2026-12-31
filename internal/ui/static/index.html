@@ -742,6 +742,16 @@
       document.getElementById("preview-link").href = url;
     }
     loadSpecs().then(refreshAll);
+    (function connectEventsWS() {
+      try {
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const evWS = new WebSocket(`${proto}//${location.host}/v1/events/ws`);
+        evWS.onmessage = (e) => {
+          const ev = JSON.parse(e.data || "{}");
+          if (ev.type && ev.type !== "ping") refreshAll();
+        };
+      } catch (_) {}
+    })();
   </script>
 </body>
 </html>

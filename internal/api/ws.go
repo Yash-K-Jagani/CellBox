@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"cellbox/internal/sandbox"
 )
@@ -132,6 +133,39 @@ func (wc *wsConn) ReadText() (string, error) {
 		}
 		if opcode == 0x1 || opcode == 0x2 {
 			return string(payload), nil
+		}
+	}
+}
+
+func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
+	wc, err := upgradeWebSocket(w, r)
+	if err != nil {
+		return
+	}
+	defer wc.Close()
+
+	ch, cancel := s.webhooks.Watch()
+	defer cancel()
+
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			b, _ := json.Marshal(ev)
+			if err := wc.WriteText(string(b)); err != nil {
+				return
+			}
+		case <-ticker.C:
+			if err := wc.WriteText(`{"type":"ping"}`); err != nil {
+				return
+			}
 		}
 	}
 }
