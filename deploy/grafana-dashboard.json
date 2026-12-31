@@ -1,0 +1,30 @@
+{
+  "title": "CellBox Sandbox Fleet",
+  "schemaVersion": 38,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Active Sandboxes",
+      "type": "stat",
+      "targets": [{"expr": "cellbox_active_sandboxes"}]
+    },
+    {
+      "id": 2,
+      "title": "Fleet Memory (MB)",
+      "type": "stat",
+      "targets": [{"expr": "cellbox_fleet_memory_mb"}]
+    },
+    {
+      "id": 3,
+      "title": "Exec Latency p95 (ms)",
+      "type": "timeseries",
+      "targets": [{"expr": "histogram_quantile(0.95, rate(cellbox_exec_duration_ms_bucket[5m]))"}]
+    },
+    {
+      "id": 4,
+      "title": "Code Run Latency p95 (ms)",
+      "type": "timeseries",
+      "targets": [{"expr": "histogram_quantile(0.95, rate(cellbox_code_run_duration_ms_bucket[5m]))"}]
+    }
+  ]
+}
