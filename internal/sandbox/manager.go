@@ -112,6 +112,11 @@ func NormalizeConfig(cfg SandboxConfig) SandboxConfig {
 // Create provisions a new sandbox and registers it.
 func (m *Manager) Create(ctx context.Context, cfg SandboxConfig) (*Sandbox, error) {
 	cfg = NormalizeConfig(cfg)
+	if eng := m.Policy(); eng != nil {
+		if err := eng.CheckCreate(cfg.Image, cfg.Limits.MemoryMB, cfg.GPUs, int(cfg.TTL.Seconds())); err != nil {
+			return nil, err
+		}
+	}
 
 	m.mu.RLock()
 	atLimit := m.maxSandboxes > 0 && len(m.sandboxes) >= m.maxSandboxes

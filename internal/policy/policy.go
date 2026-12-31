@@ -17,6 +17,10 @@ type Policy struct {
 	ReadOnlyPaths         []string `json:"read_only_paths,omitempty"`
 	MaxExecsPerSandbox    int      `json:"max_execs_per_sandbox,omitempty"`
 	MaxOutputBytes        int      `json:"max_output_bytes,omitempty"`
+	AllowedImages         []string `json:"allowed_images,omitempty"`
+	MaxMemoryMB           int64    `json:"max_memory_mb,omitempty"`
+	MaxGPUs               int      `json:"max_gpus,omitempty"`
+	MaxTTLSec             int      `json:"max_ttl_sec,omitempty"`
 }
 
 // DefaultPolicy returns sensible baseline guardrails against destructive commands.
@@ -118,4 +122,34 @@ func (e *Engine) TruncateOutput(s string) string {
 		return s
 	}
 	return s[:limit] + "\n... [truncated by cellbox policy]"
+}
+
+// CheckCreate enforces AllowedImages, MaxMemoryMB, MaxGPUs, and MaxTTLSec on sandbox creation.
+func (e *Engine) CheckCreate(image string, memMB int64, gpus int, ttlSec int) error {
+	e.mu.RLock()
+	p := e.policy
+	e.mu.RUnlock()
+
+	if len(p.AllowedImages) > 0 && image != "" {
+		matched := false
+		for _, pat := range p.AllowedImages {
+			if ok, _ := path.Match(pat, image); ok || pat == image {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%w: image %q is not in allowed_images", ErrPolicyDenied, image)
+		}
+	}
+	if p.MaxMemoryMB > 0 && memMB > p.MaxMemoryMB {
+		return fmt.Errorf("%w: memory %dMB exceeds max_memory_mb %dMB", ErrPolicyDenied, memMB, p.MaxMemoryMB)
+	}
+	if p.MaxGPUs > 0 && gpus > p.MaxGPUs {
+		return fmt.Errorf("%w: gpus %d exceeds max_gpus %d", ErrPolicyDenied, gpus, p.MaxGPUs)
+	}
+	if p.MaxTTLSec > 0 && ttlSec > p.MaxTTLSec {
+		return fmt.Errorf("%w: ttl %ds exceeds max_ttl_sec %ds", ErrPolicyDenied, ttlSec, p.MaxTTLSec)
+	}
+	return nil
 }

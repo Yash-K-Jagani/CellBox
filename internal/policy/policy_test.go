@@ -40,4 +40,22 @@ func TestPolicyEngine(t *testing.T) {
 	if len(trunc) <= 10 || trunc[:10] != "0123456789" {
 		t.Fatalf("unexpected truncation: %q", trunc)
 	}
+
+	p.AllowedImages = []string{"cellbox-base:*", "python:3.12*"}
+	p.MaxMemoryMB = 2048
+	p.MaxGPUs = 1
+	p.MaxTTLSec = 3600
+	_ = eng.SetPolicy(p)
+	if err := eng.CheckCreate("ubuntu:latest", 512, 0, 600); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied for disallowed image, got %v", err)
+	}
+	if err := eng.CheckCreate("cellbox-base:latest", 4096, 0, 600); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied for memory overflow, got %v", err)
+	}
+	if err := eng.CheckCreate("cellbox-base:latest", 1024, 2, 600); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied for GPU overflow, got %v", err)
+	}
+	if err := eng.CheckCreate("cellbox-base:latest", 1024, 1, 600); err != nil {
+		t.Fatalf("expected valid create to pass, got %v", err)
+	}
 }
