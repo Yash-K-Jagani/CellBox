@@ -387,6 +387,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleDeleteSecret)
 	s.mux.HandleFunc("GET /v1/pkgcache/stats", s.handlePkgCacheStats)
 	s.mux.HandleFunc("POST /v1/pkgcache/gc", s.handlePkgCacheGC)
+	s.mux.HandleFunc("GET /v1/pkgcache/proxy/{ecosystem}/{key...}", s.handlePkgCacheProxy)
 	s.mux.HandleFunc("POST /v1/snapshots/gc", s.handleSnapshotsGC)
 	s.mux.HandleFunc("PUT /v1/pkgcache/{ecosystem}/{key}", s.handlePkgCachePut)
 	s.mux.HandleFunc("GET /v1/pkgcache/{ecosystem}/{key}", s.handlePkgCacheGet)
@@ -2267,6 +2268,35 @@ func (s *Server) handlePkgCacheGet(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handlePkgCacheProxy(w http.ResponseWriter, r *http.Request) {
+	eco := r.PathValue("ecosystem")
+	key := r.PathValue("key")
+	upstream := r.URL.Query().Get("upstream")
+	if upstream == "" {
+		switch strings.ToLower(eco) {
+		case "pypi", "pip":
+			upstream = "https://pypi.org/simple/" + key
+		case "npm":
+			upstream = "https://registry.npmjs.org/" + key
+		case "go", "gomod":
+			upstream = "https://proxy.golang.org/" + key
+		}
+	}
+	data, hit, err := s.pkgcache.FetchThrough(r.Context(), eco, key, upstream)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	if hit {
+		w.Header().Set("X-CellBox-Cache", "HIT")
+	} else {
+		w.Header().Set("X-CellBox-Cache", "MISS")
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)

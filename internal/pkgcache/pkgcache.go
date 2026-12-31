@@ -1,9 +1,13 @@
 package pkgcache
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,4 +112,32 @@ func (s *Store) GC(maxAge time.Duration) int {
 		}
 	}
 	return removed
+}
+
+// FetchThrough returns cached artifact bytes on hit, or fetches from upstreamURL, caches, and returns them.
+func (s *Store) FetchThrough(ctx context.Context, ecosystem, key, upstreamURL string) ([]byte, bool, error) {
+	if data, err := s.Get(ecosystem, key); err == nil {
+		return data, true, nil
+	}
+	if upstreamURL == "" {
+		return nil, false, ErrCacheMiss
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstreamURL, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, false, fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024*1024))
+	if err != nil {
+		return nil, false, err
+	}
+	_ = s.Put(ecosystem, key, data)
+	return data, false, nil
 }
