@@ -56,4 +56,12 @@ func TestClusterRegistry(t *testing.T) {
 	if dec.Action == "" {
 		t.Fatalf("expected non-empty scale decision")
 	}
+
+	reg.Register(WorkerNode{ID: "us-fast", Addr: "http://10.0.1.1:8080", Region: "us-east", MaxSandboxes: 10, ActiveCount: 1})
+	reg.Register(WorkerNode{ID: "us-slow", Addr: "http://10.0.1.2:8080", Region: "us-east", MaxSandboxes: 10, ActiveCount: 1})
+	reg.RecordLatency("us-fast", 5.0)
+	reg.RecordLatency("us-slow", 120.0)
+	if pick, ok := reg.BestLatencyAware(1*time.Minute, "us-east", nil); !ok || pick.ID != "us-fast" {
+		t.Fatalf("expected us-fast, got %+v ok=%v", pick, ok)
+	}
 }

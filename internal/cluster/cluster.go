@@ -16,6 +16,7 @@ type WorkerNode struct {
 	CPUs          float64   `json:"cpus,omitempty"`
 	MaxSandboxes  int       `json:"max_sandboxes"`
 	ActiveCount   int       `json:"active_count"`
+	LatencyMS     float64   `json:"latency_ms,omitempty"`
 	LastHeartbeat time.Time `json:"last_heartbeat"`
 }
 
@@ -54,6 +55,40 @@ func (r *Registry) EvaluateScale(maxAge time.Duration, highWatermark, lowWaterma
 		return ScaleDecision{Action: "scale_down", Utilization: util, RecommendedDelta: -1, Reason: "utilization below low watermark"}
 	}
 	return ScaleDecision{Action: "hold", Utilization: util, RecommendedDelta: 0, Reason: "utilization within target band"}
+}
+
+// RecordLatency updates the measured round-trip latency (ms) for a worker node.
+func (r *Registry) RecordLatency(workerID string, rttMS float64) {
+	r.mu.Lock()
+	if w, ok := r.workers[workerID]; ok {
+		w.LatencyMS = rttMS
+		r.workers[workerID] = w
+	}
+	r.mu.Unlock()
+}
+
+// BestLatencyAware picks the best matching worker balancing utilization and network RTT.
+func (r *Registry) BestLatencyAware(maxAge time.Duration, region string, requiredTags []string) (WorkerNode, bool) {
+	candidates := r.List(maxAge)
+	var best WorkerNode
+	bestScore := 1e18
+	found := false
+	for _, w := range candidates {
+		if region != "" && w.Region != region {
+			continue
+		}
+		if w.MaxSandboxes > 0 && w.ActiveCount >= w.MaxSandboxes {
+			continue
+		}
+		util := float64(w.ActiveCount) / float64(max(1, w.MaxSandboxes))
+		score := util*100.0 + w.LatencyMS
+		if !found || score < bestScore {
+			best = w
+			bestScore = score
+			found = true
+		}
+	}
+	return best, found
 }
 
 // Registry tracks active remote worker nodes.
