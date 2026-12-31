@@ -137,3 +137,32 @@ func (m *Manager) Trigger(ctx context.Context, id string) (*Job, error) {
 	m.mu.Unlock()
 	return &jobCopy, nil
 }
+
+// Start runs a background scheduler loop until ctx is canceled.
+func (m *Manager) Start(ctx context.Context, tickInterval time.Duration) {
+	if tickInterval <= 0 {
+		tickInterval = time.Second
+	}
+	ticker := time.NewTicker(tickInterval)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				var due []string
+				m.mu.RLock()
+				for id, j := range m.jobs {
+					if j.LastRunAt.IsZero() || now.Sub(j.LastRunAt) >= time.Duration(j.IntervalSec)*time.Second {
+						due = append(due, id)
+					}
+				}
+				m.mu.RUnlock()
+				for _, id := range due {
+					_, _ = m.Trigger(ctx, id)
+				}
+			}
+		}
+	}()
+}

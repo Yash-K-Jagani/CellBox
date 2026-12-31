@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"cellbox/internal/driver/local"
 	"cellbox/internal/interpreter"
@@ -36,4 +37,22 @@ func TestScheduleManagerLifecycle(t *testing.T) {
 	if err := sm.Delete(job.ID); err != nil {
 		t.Fatalf("Delete failed: %v", err)
 	}
+
+	// Verify background Start loop executes due jobs
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bgJob, err := sm.Create(Job{Name: "bg-tick", IntervalSec: 1, Language: "math", Code: "3 + 4"})
+	if err != nil {
+		t.Fatalf("Create bgJob failed: %v", err)
+	}
+	sm.Start(ctx, 20*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		list := sm.List()
+		if len(list) == 1 && list[0].RunCount >= 1 && strings.TrimSpace(list[0].LastOutput) == "7" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("background scheduler did not run %s in time", bgJob.ID)
 }
