@@ -10,6 +10,7 @@ import (
 
 func TestBrowserController(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "cb_session", Value: "abc123", Path: "/"})
 		_, _ = w.Write([]byte("<html><head><title>CellBox Test Page</title></head><body><h1>Hello</h1></body></html>"))
 	}))
 	defer ts.Close()
@@ -30,5 +31,10 @@ func TestBrowserController(t *testing.T) {
 	shot, err := ctrl.Execute(ctx, "sb-1", ActionRequest{Action: "screenshot"})
 	if err != nil || shot.ScreenshotBase64 == "" || shot.ScreenshotMime == "" {
 		t.Fatalf("screenshot failed: err=%v res=%+v", err, shot)
+	}
+
+	ck, err := ctrl.Execute(ctx, "sb-1", ActionRequest{Action: "cookies"})
+	if err != nil || ck.Cookies["cb_session"] != "abc123" {
+		t.Fatalf("expected persisted cookie cb_session=abc123, got %+v err=%v", ck, err)
 	}
 }

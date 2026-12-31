@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,15 +37,20 @@ type ActionResult struct {
 	Title            string `json:"title,omitempty"`
 	DOM              string `json:"dom,omitempty"`
 	ScreenshotBase64 string `json:"screenshot_base64,omitempty"`
-	ScreenshotMime   string `json:"screenshot_mime,omitempty"`
-	Output           string `json:"output,omitempty"`
-	DurationMS       int64  `json:"duration_ms"`
+	ScreenshotMime   string            `json:"screenshot_mime,omitempty"`
+	Output           string            `json:"output,omitempty"`
+	History          []string          `json:"history,omitempty"`
+	Cookies          map[string]string `json:"cookies,omitempty"`
+	DurationMS       int64             `json:"duration_ms"`
 }
 
 type sessionState struct {
-	url   string
-	title string
-	dom   string
+	url          string
+	title        string
+	dom          string
+	history      []string
+	localStorage map[string]string
+	jar          http.CookieJar
 }
 
 // Controller manages per-sandbox browser automation sessions.
@@ -78,7 +84,11 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 	c.mu.Lock()
 	st, ok := c.sessions[sandboxID]
 	if !ok {
-		st = &sessionState{}
+		jar, _ := cookiejar.New(nil)
+		st = &sessionState{
+			localStorage: make(map[string]string),
+			jar:          jar,
+		}
 		c.sessions[sandboxID] = st
 	}
 	c.mu.Unlock()
@@ -105,7 +115,8 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 			if err != nil {
 				return nil, err
 			}
-			resp, err := c.client.Do(httpReq)
+			cli := &http.Client{Timeout: c.client.Timeout, Jar: st.jar}
+			resp, err := cli.Do(httpReq)
 			if err != nil {
 				return nil, err
 			}
@@ -125,6 +136,8 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 		st.url = req.URL
 		st.title = title
 		st.dom = dom
+		st.history = append(st.history, req.URL)
+		histCopy := append([]string(nil), st.history...)
 		c.mu.Unlock()
 		return &ActionResult{
 			OK:         statusOK,
@@ -133,6 +146,28 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 			URL:        req.URL,
 			Title:      title,
 			DOM:        dom,
+			History:    histCopy,
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "cookies":
+		c.mu.RLock()
+		u := st.url
+		jar := st.jar
+		c.mu.RUnlock()
+		cookiesMap := make(map[string]string)
+		if u != "" && jar != nil {
+			if reqU, err := http.NewRequest(http.MethodGet, u, nil); err == nil {
+				for _, ck := range jar.Cookies(reqU.URL) {
+					cookiesMap[ck.Name] = ck.Value
+				}
+			}
+		}
+		return &ActionResult{
+			OK:         true,
+			Action:     act,
+			URL:        u,
+			Cookies:    cookiesMap,
 			DurationMS: time.Since(start).Milliseconds(),
 		}, nil
 
