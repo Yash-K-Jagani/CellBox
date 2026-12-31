@@ -379,6 +379,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/cluster/workers", s.handleListWorkers)
 	s.mux.HandleFunc("POST /v1/cluster/workers/{id}/heartbeat", s.handleWorkerHeartbeat)
 	s.mux.HandleFunc("POST /v1/cluster/evict", s.handleClusterEvict)
+	s.mux.HandleFunc("POST /v1/cluster/migrate", s.handleClusterMigrate)
 	s.mux.HandleFunc("GET /v1/cluster/summary", s.handleClusterSummary)
 	s.mux.HandleFunc("POST /v1/cluster/fanout", s.handleClusterFanout)
 	s.mux.HandleFunc("GET /v1/cluster/sandboxes", s.handleClusterListSandboxes)
@@ -909,6 +910,105 @@ func (s *Server) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClusterEvict(w http.ResponseWriter, r *http.Request) {
 	evicted := s.cluster.EvictStale(2 * time.Minute)
 	writeJSON(w, http.StatusOK, map[string]any{"evicted": evicted, "count": len(evicted)})
+}
+
+func (s *Server) handleClusterMigrate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SandboxID      string `json:"sandbox_id"`
+		TargetWorkerID string `json:"target_worker_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.SandboxID == "" {
+		writeError(w, http.StatusBadRequest, errors.New("sandbox_id is required"))
+		return
+	}
+	sb, err := s.mgr.Get(req.SandboxID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+
+	var targetAddr, targetID string
+	for _, wn := range s.cluster.List(2 * time.Minute) {
+		if req.TargetWorkerID != "" && wn.ID == req.TargetWorkerID {
+			targetAddr = wn.Addr
+			targetID = wn.ID
+			break
+		}
+	}
+	if targetAddr == "" {
+		if req.TargetWorkerID != "" {
+			writeError(w, http.StatusNotFound, errors.New("target worker not found"))
+			return
+		}
+		best, ok := s.cluster.LeastLoaded(2 * time.Minute)
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, errors.New("no healthy cluster workers available"))
+			return
+		}
+		targetAddr = best.Addr
+		targetID = best.ID
+	}
+
+	tarRC, err := s.mgr.ExportTar(r.Context(), sb.ID, sandbox.DefaultWorkspaceDir)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	tarBytes, err := io.ReadAll(io.LimitReader(tarRC, 128*1024*1024))
+	_ = tarRC.Close()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	cli := &http.Client{Timeout: 30 * time.Second}
+	cfg := sb.Config
+	cfg.ID = ""
+	cfg.WorkspaceHostPath = ""
+	cfgBytes, _ := json.Marshal(cfg)
+	createReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(targetAddr, "/")+"/v1/sandboxes", bytes.NewReader(cfgBytes))
+	createReq.Header.Set("Content-Type", "application/json")
+	cResp, err := cli.Do(createReq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	var newSB struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(cResp.Body).Decode(&newSB)
+	_ = cResp.Body.Close()
+	if cResp.StatusCode >= 300 || newSB.ID == "" {
+		writeError(w, http.StatusBadGateway, fmt.Errorf("target worker create failed (%d)", cResp.StatusCode))
+		return
+	}
+
+	impReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(targetAddr, "/")+"/v1/sandboxes/"+newSB.ID+"/import", bytes.NewReader(tarBytes))
+	impResp, err := cli.Do(impReq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	_ = impResp.Body.Close()
+	if impResp.StatusCode >= 300 {
+		writeError(w, http.StatusBadGateway, fmt.Errorf("target worker import failed (%d)", impResp.StatusCode))
+		return
+	}
+
+	_ = s.mgr.Destroy(r.Context(), sb.ID)
+	s.router.Bind(newSB.ID, targetAddr)
+	s.cluster.AdjustActive(targetID, 1)
+	s.audit.Record(audit.Event{Action: "cluster.migrate", SandboxID: sb.ID, Detail: targetID + ":" + newSB.ID, Status: "ok"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source_id":        sb.ID,
+		"migrated_id":      newSB.ID,
+		"target_worker_id": targetID,
+		"target_addr":      targetAddr,
+	})
 }
 
 func (s *Server) handleClusterSummary(w http.ResponseWriter, r *http.Request) {

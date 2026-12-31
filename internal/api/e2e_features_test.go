@@ -187,6 +187,33 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/sandboxes/"+sbID, nil)
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/volumes/"+volID, nil)
+
+	// 3c. Cross-Node Sandbox Migration
+	workerDrv := local.NewDriver()
+	workerMgr := sandbox.NewManager(workerDrv)
+	workerSrv := NewServer(workerMgr, nil, interpreter.NewRunner(workerMgr, nil), snapshot.NewManager(workerMgr, t.TempDir()))
+	workerTS := httptest.NewServer(workerSrv)
+	defer workerTS.Close()
+
+	_, _ = doJSON(t, cli, http.MethodPost, ts.URL+"/v1/cluster/workers", map[string]any{
+		"id": "w-mig", "addr": workerTS.URL, "driver": "local", "max_sandboxes": 8,
+	})
+	_, migSrc := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes", map[string]any{"spec": "coding"})
+	migSrcID := migSrc["id"].(string)
+	_, _ = doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/"+migSrcID+"/files", map[string]any{
+		"path": "/workspace/mig.txt", "content": "migrated-ok",
+	})
+	code, migRes := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/cluster/migrate", map[string]any{
+		"sandbox_id": migSrcID, "target_worker_id": "w-mig",
+	})
+	if code != http.StatusOK || migRes["target_worker_id"] != "w-mig" {
+		t.Fatalf("migrate failed: %d %v", code, migRes)
+	}
+	migNewID := migRes["migrated_id"].(string)
+	code, migFile := doJSON(t, cli, http.MethodGet, workerTS.URL+"/v1/sandboxes/"+migNewID+"/files?path=/workspace/mig.txt", nil)
+	if code != http.StatusOK || migFile["content"] != "migrated-ok" {
+		t.Fatalf("migrated file mismatch: %d %v", code, migFile)
+	}
 	code, saveRes := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/state/save", nil)
 	if code != http.StatusOK || saveRes["status"] != "saved" {
 		t.Fatalf("state save failed: %d %v", code, saveRes)
