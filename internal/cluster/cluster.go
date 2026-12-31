@@ -26,6 +26,36 @@ type Summary struct {
 	ActiveSandboxes int `json:"active_sandboxes"`
 }
 
+// ScaleDecision recommends scaling worker nodes based on cluster utilization.
+type ScaleDecision struct {
+	Action           string  `json:"action"` // scale_up, scale_down, hold
+	Utilization      float64 `json:"utilization"`
+	RecommendedDelta int     `json:"recommended_delta"`
+	Reason           string  `json:"reason"`
+}
+
+// EvaluateScale recommends whether to add or remove worker nodes.
+func (r *Registry) EvaluateScale(maxAge time.Duration, highWatermark, lowWatermark float64) ScaleDecision {
+	if highWatermark <= 0 {
+		highWatermark = 0.80
+	}
+	if lowWatermark <= 0 {
+		lowWatermark = 0.25
+	}
+	sum := r.Summary(maxAge)
+	if sum.Workers == 0 || sum.TotalCapacity <= 0 {
+		return ScaleDecision{Action: "scale_up", Utilization: 1.0, RecommendedDelta: 1, Reason: "no active worker capacity"}
+	}
+	util := float64(sum.ActiveSandboxes) / float64(sum.TotalCapacity)
+	if util >= highWatermark {
+		return ScaleDecision{Action: "scale_up", Utilization: util, RecommendedDelta: 1, Reason: "utilization above high watermark"}
+	}
+	if sum.Workers > 1 && util <= lowWatermark {
+		return ScaleDecision{Action: "scale_down", Utilization: util, RecommendedDelta: -1, Reason: "utilization below low watermark"}
+	}
+	return ScaleDecision{Action: "hold", Utilization: util, RecommendedDelta: 0, Reason: "utilization within target band"}
+}
+
 // Registry tracks active remote worker nodes.
 type Registry struct {
 	mu      sync.RWMutex

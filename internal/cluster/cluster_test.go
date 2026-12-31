@@ -51,4 +51,9 @@ func TestClusterRegistry(t *testing.T) {
 	if len(evicted) != 1 || evicted[0] != "stale-node" {
 		t.Fatalf("expected stale-node evicted, got %v", evicted)
 	}
+
+	dec := reg.EvaluateScale(1*time.Minute, 0.8, 0.2)
+	if dec.Action == "" {
+		t.Fatalf("expected non-empty scale decision")
+	}
 }

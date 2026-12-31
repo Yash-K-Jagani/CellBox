@@ -423,6 +423,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/cluster/evict", s.handleClusterEvict)
 	s.mux.HandleFunc("POST /v1/cluster/migrate", s.handleClusterMigrate)
 	s.mux.HandleFunc("GET /v1/cluster/summary", s.handleClusterSummary)
+	s.mux.HandleFunc("GET /v1/cluster/autoscale", s.handleClusterAutoscale)
 	s.mux.HandleFunc("POST /v1/cluster/fanout", s.handleClusterFanout)
 	s.mux.HandleFunc("GET /v1/cluster/sandboxes", s.handleClusterListSandboxes)
 	s.mux.HandleFunc("DELETE /v1/cluster/sandboxes", s.handleClusterDestroyAll)
@@ -1006,6 +1007,10 @@ func (s *Server) handleWorkerHeartbeat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClusterEvict(w http.ResponseWriter, r *http.Request) {
 	evicted := s.cluster.EvictStale(2 * time.Minute)
 	writeJSON(w, http.StatusOK, map[string]any{"evicted": evicted, "count": len(evicted)})
+}
+
+func (s *Server) handleClusterAutoscale(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.cluster.EvaluateScale(2*time.Minute, 0.80, 0.25))
 }
 
 func (s *Server) handleClusterMigrate(w http.ResponseWriter, r *http.Request) {
