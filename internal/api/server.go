@@ -429,6 +429,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/usage", s.handleListUsage)
 	s.mux.HandleFunc("GET /v1/usage/{tenantId}", s.handleGetUsage)
 	s.mux.HandleFunc("GET /v1/usage/{tenantId}/export", s.handleExportUsage)
+	s.mux.HandleFunc("PUT /v1/usage/{tenantId}/budget", s.handleSetBudget)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 }
 
@@ -609,6 +610,10 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if err := s.metering.CheckBudget(cfg.TenantID); err != nil {
+		writeError(w, http.StatusPaymentRequired, err)
+		return
 	}
 
 	if s.clusterSchedule {
@@ -1288,6 +1293,19 @@ func (s *Server) handleExportUsage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", tenantID+"-usage.csv"))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(s.metering.ExportCSV(tenantID)))
+}
+
+func (s *Server) handleSetBudget(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("tenantId")
+	var req struct {
+		MaxCostUSD float64 `json:"max_cost_usd"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.metering.SetBudget(tenantID, req.MaxCostUSD)
+	writeJSON(w, http.StatusOK, map[string]any{"tenant_id": tenantID, "max_cost_usd": req.MaxCostUSD})
 }
 
 func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
