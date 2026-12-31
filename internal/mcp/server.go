@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cellbox/internal/browser"
+	"cellbox/internal/collab"
 	"cellbox/internal/interpreter"
 	"cellbox/internal/kernel"
 	"cellbox/internal/pool"
@@ -27,6 +28,7 @@ type Server struct {
 	snaps   *snapshot.Manager
 	kernel  *kernel.Manager
 	browser *browser.Controller
+	collab  *collab.Coordinator
 }
 
 // NewServer creates an MCP Server backed by CellBox subsystems.
@@ -38,6 +40,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		snaps:   snaps,
 		kernel:  kernel.NewManager(mgr),
 		browser: browser.NewController(),
+		collab:  collab.NewCoordinator(),
 	}
 }
 
@@ -591,6 +594,43 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return res, false
 
+	case "sandbox_lock":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Action    string `json:"action"` // acquire, release
+			Resource  string `json:"resource"`
+			Owner     string `json:"owner"`
+			TTLSec    int    `json:"ttl_sec"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		if args.Action == "release" {
+			return map[string]any{"released": s.collab.ReleaseLock(args.SandboxID, args.Resource, args.Owner)}, false
+		}
+		lk, err := s.collab.AcquireLock(args.SandboxID, args.Resource, args.Owner, time.Duration(args.TTLSec)*time.Second)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return lk, false
+
+	case "sandbox_memory":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Key       string `json:"key"`
+			Value     string `json:"value"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		if args.Key != "" {
+			if err := s.collab.SetMemory(args.SandboxID, args.Key, args.Value); err != nil {
+				return map[string]string{"error": err.Error()}, true
+			}
+			return map[string]string{"status": "ok"}, false
+		}
+		return map[string]any{"memory": s.collab.GetMemory(args.SandboxID)}, false
+
 	default:
 		return map[string]string{"error": fmt.Sprintf("unknown tool: %s", name)}, true
 	}
@@ -859,6 +899,34 @@ func toolDefinitions() []toolDef {
 					"url":        map[string]any{"type": "string"},
 					"selector":   map[string]any{"type": "string"},
 					"text":       map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_lock",
+			Description: "Acquire or release an advisory resource lock in a shared sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "resource", "owner"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"action":     map[string]any{"type": "string"},
+					"resource":   map[string]any{"type": "string"},
+					"owner":      map[string]any{"type": "string"},
+					"ttl_sec":    map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_memory",
+			Description: "Read or write shared scratchpad memory for multi-agent coordination in a sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"key":        map[string]any{"type": "string"},
+					"value":      map[string]any{"type": "string"},
 				},
 			},
 		},

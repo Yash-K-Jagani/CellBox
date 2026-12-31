@@ -20,6 +20,7 @@ import (
 	"cellbox/internal/auth"
 	"cellbox/internal/browser"
 	"cellbox/internal/cluster"
+	"cellbox/internal/collab"
 	"cellbox/internal/eval"
 	"cellbox/internal/events"
 	"cellbox/internal/interpreter"
@@ -52,6 +53,7 @@ type Server struct {
 	pkgcache  *pkgcache.Store
 	recorder  *recorder.Recorder
 	browser   *browser.Controller
+	collab    *collab.Coordinator
 	kernel    *kernel.Manager
 	eval      *eval.Runner
 	workflows *workflow.Runner
@@ -95,6 +97,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		pkgcache:        pkgcache.NewStore(""),
 		recorder:        recorder.NewRecorder(),
 		browser:         browser.NewController(),
+		collab:          collab.NewCoordinator(),
 		kernel:          kernel.NewManager(mgr),
 		eval:            eval.NewRunner(mgr),
 		workflows:       workflow.NewRunner(mgr, runner),
@@ -349,6 +352,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/clone", s.handleGitClone)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/browser", s.handleBrowserAction)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/locks", s.handleAcquireLock)
+	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}/locks", s.handleReleaseLock)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/memory", s.handleGetMemory)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/memory", s.handleSetMemory)
 	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		s.mux.HandleFunc(method+" /v1/sandboxes/{id}/preview/{port}", s.handlePreviewProxy)
 		s.mux.HandleFunc(method+" /v1/sandboxes/{id}/preview/{port}/{rest...}", s.handlePreviewProxy)
@@ -1895,6 +1902,77 @@ func (s *Server) handleBrowserAction(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit.Record(audit.Event{Action: "browser." + res.Action, SandboxID: id, Detail: res.URL, Status: "ok", DurationMS: res.DurationMS})
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleAcquireLock(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.mgr.Get(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	var req struct {
+		Resource string `json:"resource"`
+		Owner    string `json:"owner"`
+		TTLSec   int    `json:"ttl_sec"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	lk, err := s.collab.AcquireLock(id, req.Resource, req.Owner, time.Duration(req.TTLSec)*time.Second)
+	if err != nil {
+		if errors.Is(err, collab.ErrLockHeld) {
+			writeError(w, http.StatusConflict, err)
+			return
+		}
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lk)
+}
+
+func (s *Server) handleReleaseLock(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Resource string `json:"resource"`
+		Owner    string `json:"owner"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	released := s.collab.ReleaseLock(id, req.Resource, req.Owner)
+	writeJSON(w, http.StatusOK, map[string]any{"released": released})
+}
+
+func (s *Server) handleGetMemory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.mgr.Get(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"memory": s.collab.GetMemory(id)})
+}
+
+func (s *Server) handleSetMemory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.mgr.Get(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	var req struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.collab.SetMemory(id, req.Key, req.Value); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "key": req.Key})
 }
 
 func (s *Server) handlePreviewProxy(w http.ResponseWriter, r *http.Request) {
