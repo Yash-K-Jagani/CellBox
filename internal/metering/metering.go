@@ -1,10 +1,13 @@
 package metering
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 )
+
+var ErrBudgetExceeded = errors.New("tenant budget exceeded")
 
 // TenantUsage aggregates compute and API usage metrics for a tenant.
 type TenantUsage struct {
@@ -22,6 +25,7 @@ type TenantUsage struct {
 type Ledger struct {
 	mu           sync.RWMutex
 	tenants      map[string]*TenantUsage
+	budgets      map[string]float64
 	sandboxStart map[string]time.Time
 	sandboxOwner map[string]string
 }
@@ -30,6 +34,7 @@ type Ledger struct {
 func NewLedger() *Ledger {
 	return &Ledger{
 		tenants:      make(map[string]*TenantUsage),
+		budgets:      make(map[string]float64),
 		sandboxStart: make(map[string]time.Time),
 		sandboxOwner: make(map[string]string),
 	}
@@ -146,4 +151,32 @@ func (l *Ledger) ExportCSV(tenantID string) string {
 	u := l.Get(tenantID)
 	return fmt.Sprintf("tenant_id,sandboxes_created,active_sandboxes,exec_calls,code_runs,total_exec_ms,sandbox_seconds,estimated_cost_usd\n%s,%d,%d,%d,%d,%d,%d,%.6f\n",
 		u.TenantID, u.SandboxesCreated, u.ActiveSandboxes, u.ExecCalls, u.CodeRuns, u.TotalExecMS, u.SandboxSeconds, u.EstimatedCostUSD)
+}
+
+// SetBudget sets a maximum estimated USD spend for tenantID (0 = unlimited).
+func (l *Ledger) SetBudget(tenantID string, maxCostUSD float64) {
+	if tenantID == "" {
+		tenantID = "default"
+	}
+	l.mu.Lock()
+	l.budgets[tenantID] = maxCostUSD
+	l.mu.Unlock()
+}
+
+// CheckBudget returns ErrBudgetExceeded if tenantID has reached its configured budget.
+func (l *Ledger) CheckBudget(tenantID string) error {
+	if tenantID == "" {
+		tenantID = "default"
+	}
+	l.mu.RLock()
+	limit := l.budgets[tenantID]
+	var cur TenantUsage
+	if u, ok := l.tenants[tenantID]; ok {
+		cur = withCost(*u)
+	}
+	l.mu.RUnlock()
+	if limit > 0 && cur.EstimatedCostUSD >= limit {
+		return fmt.Errorf("%w: spent $%.6f >= limit $%.6f", ErrBudgetExceeded, cur.EstimatedCostUSD, limit)
+	}
+	return nil
 }

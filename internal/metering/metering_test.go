@@ -1,6 +1,7 @@
 package metering
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -26,5 +27,10 @@ func TestMeteringLedger(t *testing.T) {
 	}
 	if csvOut := l.ExportCSV("acme"); !strings.Contains(csvOut, "acme,1,0,1,1,57") {
 		t.Fatalf("unexpected CSV export: %q", csvOut)
+	}
+
+	l.SetBudget("acme", 0.000001)
+	if err := l.CheckBudget("acme"); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded, got %v", err)
 	}
 }
