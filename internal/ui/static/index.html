@@ -258,6 +258,7 @@
             <button class="secondary" onclick="gitStatus()">Git Status</button>
             <button class="secondary" onclick="gitDiff()">Git Diff</button>
             <button class="secondary" onclick="exportWorkspaceTar()">Export .tar</button>
+            <input type="file" id="file-upload" style="width:auto;" onchange="uploadLocalFile(this.files[0])" />
           </div>
           <div class="list" id="file-list"></div>
           <div style="margin-top:10px;">
@@ -352,6 +353,20 @@
             <button class="secondary" onclick="updatePolicy()">Update Policy</button>
             <span class="muted" id="cluster-workers">Workers: 0</span>
           </div>
+          <hr style="border-color:#1e293b; margin:12px 0;" />
+          <div class="row" style="margin-bottom:6px;">
+            <input id="sec-name" class="mono" placeholder="Secret Name (e.g. OPENAI_API_KEY)" />
+            <input id="sec-val" class="mono" type="password" placeholder="Secret Value" />
+            <button onclick="saveSecret()">Add Secret</button>
+          </div>
+          <div class="list" id="sec-list" style="margin-bottom:10px;"></div>
+          <div class="row" style="margin-bottom:6px;">
+            <input id="sched-name" class="mono" placeholder="Job Name" />
+            <input id="sched-cmd" class="mono" placeholder="Shell command (e.g. echo ok)" />
+            <input id="sched-int" class="mono" style="width:90px;" value="60" placeholder="Sec" />
+            <button onclick="createSchedule()">Add Schedule</button>
+          </div>
+          <div class="list" id="sched-list"></div>
         </div>
       </div>
     </section>
@@ -406,15 +421,49 @@
       ).join("");
     }
     async function loadControlTab() {
-      const [tpls, pol, wk] = await Promise.all([
-        api("/v1/templates"), api("/v1/policy"), api("/v1/cluster/workers")
+      const [tpls, pol, wk, secs, scheds] = await Promise.all([
+        api("/v1/templates"), api("/v1/policy"), api("/v1/cluster/workers"), api("/v1/secrets"), api("/v1/schedules")
       ]);
       document.getElementById("tpl-list").innerHTML = (tpls.templates || []).map(t =>
         `<div class="sb-item"><span class="mono">${t.name}</span><span class="muted">${t.size_bytes} B</span></div>`
       ).join("") || `<div class="muted">No saved templates</div>`;
       document.getElementById("policy-json").value = JSON.stringify(pol, null, 2);
       document.getElementById("cluster-workers").textContent = "Workers: " + ((wk.workers || []).length);
+      document.getElementById("sec-list").innerHTML = (secs.secrets || []).map(s =>
+        `<div class="sb-item"><span class="mono">${s.name}</span><button class="danger" onclick="deleteSecret('${s.name}')">Delete</button></div>`
+      ).join("") || `<div class="muted">No secrets stored</div>`;
+      document.getElementById("sched-list").innerHTML = (scheds.schedules || []).map(j =>
+        `<div class="sb-item"><div><span class="mono">${j.name || j.id}</span> <span class="muted">(${j.interval_sec}s | runs=${j.run_count} | ${j.last_status || "idle"})</span></div><div><button class="secondary" onclick="triggerSchedule('${j.id}')">Run</button> <button class="danger" onclick="deleteSchedule('${j.id}')">Del</button></div></div>`
+      ).join("") || `<div class="muted">No scheduled jobs</div>`;
       if (activeId) loadTelemetry();
+    }
+    async function saveSecret() {
+      const name = document.getElementById("sec-name").value.trim();
+      const value = document.getElementById("sec-val").value;
+      if (!name || !value) return toast("Secret name and value required", true);
+      await api("/v1/secrets", { method: "POST", body: JSON.stringify({ name, value }) });
+      document.getElementById("sec-val").value = "";
+      await loadControlTab();
+    }
+    async function deleteSecret(name) {
+      await api(`/v1/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
+      await loadControlTab();
+    }
+    async function createSchedule() {
+      const name = document.getElementById("sched-name").value.trim();
+      const shell = document.getElementById("sched-cmd").value.trim();
+      const interval_sec = parseInt(document.getElementById("sched-int").value || "60", 10);
+      if (!shell) return toast("Shell command required", true);
+      await api("/v1/schedules", { method: "POST", body: JSON.stringify({ name, shell, interval_sec }) });
+      await loadControlTab();
+    }
+    async function triggerSchedule(id) {
+      await api(`/v1/schedules/${id}/trigger`, { method: "POST" });
+      await loadControlTab();
+    }
+    async function deleteSchedule(id) {
+      await api(`/v1/schedules/${id}`, { method: "DELETE" });
+      await loadControlTab();
     }
     async function loadTelemetry() {
       if (!activeId) return;
@@ -579,6 +628,21 @@
     function exportWorkspaceTar() {
       if (!activeId) return toast("Select a sandbox first", true);
       window.open(`/v1/sandboxes/${activeId}/export`, "_blank");
+    }
+    async function uploadLocalFile(file) {
+      if (!file) return;
+      if (!activeId) return toast("Select a sandbox first", true);
+      if (file.name.endsWith(".tar")) {
+        const buf = await file.arrayBuffer();
+        const res = await fetch(`/v1/sandboxes/${activeId}/import`, { method: "POST", body: buf });
+        if (!res.ok) return toast("Tar import failed", true);
+        toast(`Imported ${file.name}`);
+      } else {
+        const content = await file.text();
+        await api(`/v1/sandboxes/${activeId}/files`, { method: "POST", body: JSON.stringify({ path: `/workspace/${file.name}`, content }) });
+        toast(`Uploaded /workspace/${file.name}`);
+      }
+      await listFiles();
     }
     async function gitStatus() {
       if (!activeId) return;
