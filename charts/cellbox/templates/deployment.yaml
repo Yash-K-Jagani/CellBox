@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cellbox
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cellbox
+  template:
+    metadata:
+      labels:
+        app: cellbox
+    spec:
+      containers:
+        - name: cellbox
+          image: ghcr.io/yash-k-jagani/cellbox:latest
+          ports:
+            - containerPort: 8080
+          args: ["daemon", "--driver", "k8s", "--addr", "0.0.0.0:8080"]
