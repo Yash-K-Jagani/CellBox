@@ -345,6 +345,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/state/save", s.handleSaveState)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
 	s.mux.HandleFunc("GET /v1/audit/verify", s.handleAuditVerify)
+	s.mux.HandleFunc("GET /v1/audit/export", s.handleAuditExport)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/summary", s.handleSandboxesSummary)
@@ -588,6 +589,13 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request) {
 	valid, count := s.audit.VerifyChain()
 	writeJSON(w, http.StatusOK, map[string]any{"valid": valid, "events_checked": count})
+}
+
+func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="cellbox-audit.ndjson"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(s.audit.ExportNDJSON()))
 }
 
 func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {

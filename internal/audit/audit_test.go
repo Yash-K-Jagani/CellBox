@@ -20,4 +20,7 @@ func TestAuditHashChainVerification(t *testing.T) {
 	if ok, _ := l.VerifyChain(); ok {
 		t.Fatalf("expected VerifyChain to detect tampering")
 	}
+	if nd := l.ExportNDJSON(); len(nd) == 0 {
+		t.Fatalf("expected non-empty NDJSON export")
+	}
 }

@@ -3,7 +3,9 @@ package audit
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -78,6 +80,20 @@ func (l *Logger) VerifyChain() (bool, int) {
 		}
 	}
 	return true, len(l.events)
+}
+
+// ExportNDJSON serializes all retained audit events as newline-delimited JSON for SIEM ingestion.
+func (l *Logger) ExportNDJSON() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var sb strings.Builder
+	for _, ev := range l.events {
+		if b, err := json.Marshal(ev); err == nil {
+			sb.Write(b)
+			sb.WriteByte('\n')
+		}
+	}
+	return sb.String()
 }
 
 // Recent returns the most recent n events (newest first).
