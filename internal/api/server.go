@@ -157,6 +157,11 @@ func (s *Server) SetRateLimit(requestsPerMin int) {
 	s.rateMu.Unlock()
 }
 
+// StartScheduler starts the background recurring job loop.
+func (s *Server) StartScheduler(ctx context.Context) {
+	s.schedules.Start(ctx, time.Second)
+}
+
 // EnablePersistence loads control-plane state from path and enables SaveState().
 func (s *Server) EnablePersistence(path string) error {
 	if path == "" {

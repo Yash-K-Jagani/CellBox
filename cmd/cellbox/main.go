@@ -287,7 +287,13 @@ func cmdDaemon(ctx context.Context, args []string) {
 	maxSandboxes := fs.Int("max-sandboxes", 32, "Maximum concurrent sandboxes (0 = unlimited)")
 	apiKey := fs.String("api-key", "", "Optional Bearer API key for /v1/* endpoints")
 	snapDir := fs.String("snapshot-dir", "", "Directory for workspace snapshots (empty = in-memory)")
-	stateFile := fs.String("state-file", "", "Optional JSON file path to persist audit logs across restarts")
+	stateFile := fs.String("state-file", "", "Optional JSON file path to persist volumes, policy, and audit logs across restarts")
+	rateLimitRPM := fs.Int("rate-limit-rpm", 0, "Optional per-tenant API requests/minute limit (0 = unlimited)")
+	s3Endpoint := fs.String("s3-endpoint", os.Getenv("CELLBOX_S3_ENDPOINT"), "Optional S3/MinIO endpoint for remote snapshots")
+	s3Bucket := fs.String("s3-bucket", os.Getenv("CELLBOX_S3_BUCKET"), "Optional S3/MinIO bucket for remote snapshots")
+	s3Region := fs.String("s3-region", "us-east-1", "S3 region for remote snapshots")
+	s3AccessKey := fs.String("s3-access-key", os.Getenv("CELLBOX_S3_ACCESS_KEY"), "S3 access key")
+	s3SecretKey := fs.String("s3-secret-key", os.Getenv("CELLBOX_S3_SECRET_KEY"), "S3 secret key")
 	allowDomains := fs.String("allow-domains", "", "Comma-separated egress allowlist domains (enables proxy)")
 	runtime := fs.String("runtime", "", "OCI runtime for containers (e.g. runsc for gVisor)")
 	clusterSchedule := fs.Bool("cluster-schedule", false, "Automatically schedule sandboxes onto registered cluster workers")
@@ -375,10 +381,30 @@ func cmdDaemon(ctx context.Context, args []string) {
 		runner.SetCompileCache(interpreter.NewCompileCache())
 	}
 	snaps := snapshot.NewManager(mgr, *snapDir)
+	if *s3Endpoint != "" && *s3Bucket != "" {
+		snaps.SetRemoteStore(&snapshot.S3Store{
+			Endpoint:  *s3Endpoint,
+			Bucket:    *s3Bucket,
+			Region:    *s3Region,
+			AccessKey: *s3AccessKey,
+			SecretKey: *s3SecretKey,
+		})
+	}
 	srv := api.NewServer(mgr, p, runner, snaps)
 	srv.SetMCPHandler(mcp.NewServer(mgr, p, runner, snaps))
 	srv.SetClusterSchedule(*clusterSchedule)
 	srv.SetAuditLogger(auditLog)
+	if *rateLimitRPM > 0 {
+		srv.SetRateLimit(*rateLimitRPM)
+	}
+	if *stateFile != "" {
+		if err := srv.EnablePersistence(*stateFile); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: state persistence load failed: %v\n", err)
+		} else {
+			defer func() { _ = srv.SaveState() }()
+		}
+	}
+	srv.StartScheduler(ctx)
 	if egressProxy != nil {
 		srv.SetProxy(egressProxy)
 	}
