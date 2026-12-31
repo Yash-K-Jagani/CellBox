@@ -33,10 +33,21 @@ type Subscription struct {
 }
 
 // Bus manages webhook subscriptions and asynchronous HMAC-signed delivery.
+type DeadLetter struct {
+	SubscriptionID string    `json:"subscription_id"`
+	URL            string    `json:"url"`
+	LastError      string    `json:"last_error"`
+	StatusCode     int       `json:"status_code,omitempty"`
+	Attempts       int       `json:"attempts"`
+	Payload        string    `json:"payload"`
+	FailedAt       time.Time `json:"failed_at"`
+}
+
 type Bus struct {
 	mu       sync.RWMutex
 	subs     map[string]Subscription
 	watchers map[int]chan Event
+	dlq      []DeadLetter
 	nextWID  int
 	client   *http.Client
 }
@@ -155,7 +166,17 @@ func (b *Bus) Emit(eventType, sandboxID string, data any) {
 	}
 }
 
+func (b *Bus) DLQ() []DeadLetter {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]DeadLetter, len(b.dlq))
+	copy(out, b.dlq)
+	return out
+}
+
 func (b *Bus) deliver(sub Subscription, body []byte) {
+	var lastErr string
+	var lastStatus int
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt*100) * time.Millisecond)
@@ -164,7 +185,8 @@ func (b *Bus) deliver(sub Subscription, body []byte) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.URL, bytes.NewReader(body))
 		if err != nil {
 			cancel()
-			return
+			lastErr = err.Error()
+			break
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if sub.Secret != "" {
@@ -175,12 +197,30 @@ func (b *Bus) deliver(sub Subscription, body []byte) {
 		resp, err := b.client.Do(req)
 		cancel()
 		if err == nil {
+			lastStatus = resp.StatusCode
 			_ = resp.Body.Close()
 			if resp.StatusCode < 500 {
 				return
 			}
+			lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		} else {
+			lastErr = err.Error()
 		}
 	}
+	b.mu.Lock()
+	if len(b.dlq) >= 200 {
+		b.dlq = b.dlq[1:]
+	}
+	b.dlq = append(b.dlq, DeadLetter{
+		SubscriptionID: sub.ID,
+		URL:            sub.URL,
+		LastError:      lastErr,
+		StatusCode:     lastStatus,
+		Attempts:       3,
+		Payload:        string(body),
+		FailedAt:       time.Now().UTC(),
+	})
+	b.mu.Unlock()
 }
 
 func matchesEvent(filter []string, ev string) bool {

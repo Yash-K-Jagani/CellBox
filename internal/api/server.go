@@ -413,6 +413,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/pkgcache/{ecosystem}/{key}", s.handlePkgCacheGet)
 	s.mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
 	s.mux.HandleFunc("GET /v1/webhooks", s.handleListWebhooks)
+	s.mux.HandleFunc("GET /v1/webhooks/dlq", s.handleWebhookDLQ)
 	s.mux.HandleFunc("DELETE /v1/webhooks/{id}", s.handleDeleteWebhook)
 	s.mux.HandleFunc("POST /v1/auth/keys", s.handleCreateAPIKey)
 	s.mux.HandleFunc("GET /v1/auth/keys", s.handleListAPIKeys)
@@ -1440,6 +1441,10 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"webhooks": s.webhooks.List()})
+}
+
+func (s *Server) handleWebhookDLQ(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"dead_letters": s.webhooks.DLQ()})
 }
 
 func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
