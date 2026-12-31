@@ -186,6 +186,9 @@ func ApplySpec(cfg SandboxConfig, specName string) (SandboxConfig, bool) {
 	if !ok {
 		return cfg, false
 	}
+	if cfg.Spec == "" {
+		cfg.Spec = specName
+	}
 	if cfg.Profile == "" {
 		cfg.Profile = sp.Profile
 	}

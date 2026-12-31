@@ -27,10 +27,11 @@ type CodeResult struct {
 	SandboxID string        `json:"sandbox_id"`
 	Language  string        `json:"language"`
 	ExitCode  int           `json:"exit_code"`
-	Stdout    string        `json:"stdout"`
-	Stderr    string        `json:"stderr"`
-	Duration  time.Duration `json:"duration"`
-	TimedOut  bool          `json:"timed_out"`
+	Stdout     string        `json:"stdout"`
+	Stderr     string        `json:"stderr"`
+	Duration   time.Duration `json:"duration"`
+	DurationMS int64         `json:"duration_ms"`
+	TimedOut   bool          `json:"timed_out"`
 }
 
 // LanguageInfo describes a supported language runtime.
@@ -560,12 +561,13 @@ func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) 
 	}
 
 	return &CodeResult{
-		SandboxID: sbID,
-		Language:  spec.canonical,
-		ExitCode:  execRes.ExitCode,
-		Stdout:    execRes.Stdout,
-		Stderr:    execRes.Stderr,
-		Duration:  execRes.Duration,
-		TimedOut:  execRes.TimedOut,
+		SandboxID:  sbID,
+		Language:   spec.canonical,
+		ExitCode:   execRes.ExitCode,
+		Stdout:     execRes.Stdout,
+		Stderr:     execRes.Stderr,
+		Duration:   execRes.Duration,
+		DurationMS: execRes.Duration.Milliseconds(),
+		TimedOut:   execRes.TimedOut,
 	}, nil
 }

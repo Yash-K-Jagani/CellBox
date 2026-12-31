@@ -475,8 +475,12 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var totalMem int64
 		var totalCPUs float64
 		for _, sb := range list {
-			if sb.Config.Spec != "" {
-				bySpec[sb.Config.Spec]++
+			key := sb.Config.Spec
+			if key == "" {
+				key = sb.Profile
+			}
+			if key != "" {
+				bySpec[key]++
 			}
 			totalMem += sb.Config.Limits.MemoryMB
 			totalCPUs += sb.Config.Limits.CPUs
@@ -616,15 +620,19 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "sandbox_memory":
 		var args struct {
-			SandboxID string `json:"sandbox_id"`
-			Key       string `json:"key"`
-			Value     string `json:"value"`
+			SandboxID string  `json:"sandbox_id"`
+			Key       string  `json:"key"`
+			Value     *string `json:"value"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return map[string]string{"error": err.Error()}, true
 		}
 		if args.Key != "" {
-			if err := s.collab.SetMemory(args.SandboxID, args.Key, args.Value); err != nil {
+			if args.Value == nil {
+				mem := s.collab.GetMemory(args.SandboxID)
+				return map[string]string{"key": args.Key, "value": mem[args.Key]}, false
+			}
+			if err := s.collab.SetMemory(args.SandboxID, args.Key, *args.Value); err != nil {
 				return map[string]string{"error": err.Error()}, true
 			}
 			return map[string]string{"status": "ok"}, false

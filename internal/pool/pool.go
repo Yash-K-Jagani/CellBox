@@ -172,6 +172,9 @@ func (p *Pool) replenishAsync(ctx context.Context, profile string) {
 		cfg := p.cfg.BaseConfig
 		cfg.ID = ""
 		cfg.Profile = profile
+		if cfg.Spec == "" && profile == sandbox.ProfileCoding {
+			cfg.Spec = "coding"
+		}
 
 		sb, err := p.mgr.Create(ctx, cfg)
 		if err != nil {
