@@ -27,7 +27,7 @@ type Policy struct {
 func DefaultPolicy() Policy {
 	return Policy{
 		DeniedCommandPatterns: []string{
-			`rm\s+(-[rRf]+\s+)*(/|\*)(\s|$)`,
+			`rm\s+(-[rRf]+\s+)*(/\*?|\*)(\s|$)`,
 			`:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;`,
 			`mkfs\.`,
 			`dd\s+if=.*of=/dev/`,
