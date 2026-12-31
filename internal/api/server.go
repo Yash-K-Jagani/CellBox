@@ -335,6 +335,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /openapi.json", s.handleOpenAPI)
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /v1/proxy/ca.crt", s.handleProxyCA)
+	s.mux.HandleFunc("GET /v1/proxy/egress", s.handleProxyEgress)
 	s.mux.HandleFunc("GET /v1/specs", s.handleListSpecs)
 	s.mux.HandleFunc("GET /v1/languages", s.handleListLanguages)
 	s.mux.HandleFunc("GET /v1/policy", s.handleGetPolicy)
@@ -509,6 +510,14 @@ func (s *Server) handleProxyCA(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/x-pem-file")
 	_, _ = w.Write(s.proxy.CACertPEM())
+}
+
+func (s *Server) handleProxyEgress(w http.ResponseWriter, r *http.Request) {
+	if s.proxy == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": s.proxy.RecentEgress(100)})
 }
 
 func (s *Server) handleListSpecs(w http.ResponseWriter, r *http.Request) {

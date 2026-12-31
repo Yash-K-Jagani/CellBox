@@ -38,6 +38,14 @@ type Stats struct {
 	Denied  int64 `json:"denied"`
 }
 
+// EgressEntry records a single outbound allow/deny decision made by the proxy.
+type EgressEntry struct {
+	Timestamp time.Time `json:"timestamp"`
+	Host      string    `json:"host"`
+	Allowed   bool      `json:"allowed"`
+	Reason    string    `json:"reason,omitempty"`
+}
+
 // AllowlistProxy is an HTTP/CONNECT proxy that enforces domain allowlists and blocks SSRF to private IPs.
 type AllowlistProxy struct {
 	mu             sync.RWMutex
@@ -49,6 +57,8 @@ type AllowlistProxy struct {
 	onDecision     func(host string, allowed bool, reason string)
 	allowedCount   atomic.Int64
 	deniedCount    atomic.Int64
+	egressMu       sync.RWMutex
+	egressLog      []EgressEntry
 	server         *http.Server
 	ln             net.Listener
 	// allowPrivateForTest is only for unit tests running local servers on 127.0.0.1.
@@ -379,9 +389,35 @@ func (p *AllowlistProxy) recordDecision(host string, allowed bool, reason string
 	} else {
 		p.deniedCount.Add(1)
 	}
+	p.egressMu.Lock()
+	if len(p.egressLog) >= 500 {
+		p.egressLog = p.egressLog[1:]
+	}
+	p.egressLog = append(p.egressLog, EgressEntry{
+		Timestamp: time.Now().UTC(),
+		Host:      host,
+		Allowed:   allowed,
+		Reason:    reason,
+	})
+	p.egressMu.Unlock()
 	if p.onDecision != nil {
 		p.onDecision(host, allowed, reason)
 	}
+}
+
+// RecentEgress returns up to n most recent egress decisions (newest first).
+func (p *AllowlistProxy) RecentEgress(n int) []EgressEntry {
+	p.egressMu.RLock()
+	defer p.egressMu.RUnlock()
+	total := len(p.egressLog)
+	if n <= 0 || n > total {
+		n = total
+	}
+	out := make([]EgressEntry, 0, n)
+	for i := total - 1; i >= total-n; i-- {
+		out = append(out, p.egressLog[i])
+	}
+	return out
 }
 
 func (p *AllowlistProxy) dialValidated(ctx context.Context, host, port string) (net.Conn, error) {
