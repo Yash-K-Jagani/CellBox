@@ -5,6 +5,7 @@ package osbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -27,7 +28,14 @@ func runIsolatedProcess(ctx context.Context, d *Driver, sb *sandbox.Sandbox, roo
 		}
 		cmd = exec.Command(req.Cmd[0], args...)
 	} else {
-		cmd = exec.Command("/bin/sh", "-c", req.Shell)
+		prefix := ""
+		if sb.Config.Limits.MemoryMB > 0 {
+			prefix += fmt.Sprintf("ulimit -v %d 2>/dev/null || true; ", sb.Config.Limits.MemoryMB*1024)
+		}
+		if sb.Config.Limits.PIDsLimit > 0 {
+			prefix += fmt.Sprintf("ulimit -u %d 2>/dev/null || true; ", sb.Config.Limits.PIDsLimit)
+		}
+		cmd = exec.Command("/bin/sh", "-c", prefix+req.Shell)
 	}
 
 	cmd.Dir = root

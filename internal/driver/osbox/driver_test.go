@@ -58,3 +58,18 @@ func TestOSBoxLifecycleEnvAndTimeout(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v err=%v", st, err)
 	}
 }
+
+func TestOSBoxCustomLimits(t *testing.T) {
+	drv := NewDriver()
+	mgr := sandbox.NewManager(drv)
+	sb, err := mgr.Create(context.Background(), sandbox.SandboxConfig{
+		Limits: sandbox.ResourceLimits{MemoryMB: 256, CPUs: 1.0, PIDsLimit: 32},
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	defer func() { _ = mgr.Destroy(context.Background(), sb.ID) }()
+	if sb.Config.Limits.MemoryMB != 256 || sb.Config.Limits.PIDsLimit != 32 {
+		t.Fatalf("unexpected limits: %+v", sb.Config.Limits)
+	}
+}

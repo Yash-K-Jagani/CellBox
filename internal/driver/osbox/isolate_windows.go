@@ -43,26 +43,28 @@ func runIsolatedProcess(ctx context.Context, d *Driver, sb *sandbox.Sandbox, roo
 		cmd.Stderr = stderr
 	}
 
-	// Create a Windows Job Object to enforce memory, process-count, and kill-on-close limits.
+	// Create a Windows Job Object to enforce memory, process-count, UI isolation, and kill-on-close limits.
 	job, jobErr := windows.CreateJobObject(nil, nil)
 	if jobErr == nil {
 		defer windows.CloseHandle(job)
 
-		var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-		info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-		if sb.Config.Limits.MemoryMB > 0 {
-			info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
-			info.JobMemoryLimit = uintptr(sb.Config.Limits.MemoryMB) * 1024 * 1024
-		}
-		if sb.Config.Limits.PIDsLimit > 0 {
-			info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-			info.BasicLimitInformation.ActiveProcessLimit = uint32(sb.Config.Limits.PIDsLimit)
-		}
+		info := buildJobLimits(sb.Config.Limits)
 		_, _ = windows.SetInformationJobObject(
 			job,
 			windows.JobObjectExtendedLimitInformation,
 			uintptr(unsafe.Pointer(&info)),
 			uint32(unsafe.Sizeof(info)),
+		)
+		var ui struct {
+			UIRestrictionsClass uint32
+		}
+		// Prevent sandboxed processes from accessing host clipboard, display settings, or desktop.
+		ui.UIRestrictionsClass = 0x00000004 | 0x00000008 | 0x00000010 | 0x00000020
+		_, _ = windows.SetInformationJobObject(
+			job,
+			windows.JobObjectBasicUIRestrictions,
+			uintptr(unsafe.Pointer(&ui)),
+			uint32(unsafe.Sizeof(ui)),
 		)
 	}
 
@@ -101,4 +103,18 @@ func runIsolatedProcess(ctx context.Context, d *Driver, sb *sandbox.Sandbox, roo
 		}
 		return -1, err
 	}
+}
+
+func buildJobLimits(limits sandbox.ResourceLimits) windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if limits.MemoryMB > 0 {
+		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
+		info.JobMemoryLimit = uintptr(limits.MemoryMB) * 1024 * 1024
+	}
+	if limits.PIDsLimit > 0 {
+		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+		info.BasicLimitInformation.ActiveProcessLimit = uint32(limits.PIDsLimit)
+	}
+	return info
 }
