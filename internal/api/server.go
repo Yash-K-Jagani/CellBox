@@ -386,6 +386,7 @@ func (s *Server) routes() {
 	}
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
 	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
+	s.mux.HandleFunc("POST /v1/eval/builtin", s.handleEvalBuiltin)
 	s.mux.HandleFunc("POST /v1/workflows", s.handleRunWorkflow)
 	s.mux.HandleFunc("POST /v1/schedules", s.handleCreateSchedule)
 	s.mux.HandleFunc("GET /v1/schedules", s.handleListSchedules)
@@ -945,6 +946,13 @@ func (s *Server) handleEval(w http.ResponseWriter, r *http.Request) {
 	rep := s.eval.Run(r.Context(), suite)
 	s.audit.Record(audit.Event{Action: "eval.run", Detail: fmt.Sprintf("%s %d/%d", suite.Name, rep.Passed, rep.Total), Status: "ok", DurationMS: rep.DurationMS})
 	s.webhooks.Emit("eval.completed", "", rep)
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleEvalBuiltin(w http.ResponseWriter, r *http.Request) {
+	suite := eval.BuiltinSuite()
+	rep := s.eval.Run(r.Context(), suite)
+	s.audit.Record(audit.Event{Action: "eval.builtin", Detail: fmt.Sprintf("%d/%d", rep.Passed, rep.Total), Status: "ok", DurationMS: rep.DurationMS})
 	writeJSON(w, http.StatusOK, rep)
 }
 

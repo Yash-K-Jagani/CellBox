@@ -25,6 +25,20 @@ type Suite struct {
 	Tasks       []Task `json:"tasks"`
 }
 
+// BuiltinSuite returns a standard multi-task coding verification benchmark suite.
+func BuiltinSuite() Suite {
+	return Suite{
+		Name:        "cellbox-builtin-coding",
+		Spec:        "coding",
+		Concurrency: 3,
+		Tasks: []Task{
+			{Name: "shell-echo", CheckCmd: "echo cellbox-eval-ok"},
+			{Name: "python-fib", Files: map[string]string{"fib.py": "a,b=0,1\nfor _ in range(10): a,b=b,a+b\nassert a==55\nprint(a)"}, CheckCmd: "python3 fib.py"},
+			{Name: "node-json", Files: map[string]string{"test.js": "const d=JSON.parse('{\"ok\":true}'); if(!d.ok) process.exit(1); console.log('ok')"}, CheckCmd: "node test.js"},
+		},
+	}
+}
+
 // TaskResult records the outcome of a single Task.
 type TaskResult struct {
 	Name       string `json:"name"`

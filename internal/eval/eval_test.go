@@ -57,4 +57,8 @@ func TestEvalRunnerParallel(t *testing.T) {
 	if rep.Total != 2 || rep.Passed != 1 || rep.Failed != 1 {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
+	bs := BuiltinSuite()
+	if len(bs.Tasks) < 3 {
+		t.Fatalf("expected at least 3 builtin eval tasks, got %d", len(bs.Tasks))
+	}
 }
