@@ -128,6 +128,34 @@ var builtinSpecs = map[string]Spec{
 		TTL:            60 * time.Minute,
 		ReadOnlyRootfs: false,
 	},
+	"postgres-dev": {
+		Name:           "postgres-dev",
+		Description:    "Ephemeral PostgreSQL 16 database sandbox spec (1024MB RAM, 2.0 CPU, isolated network)",
+		Profile:        ProfileCoding,
+		Limits:         ResourceLimits{MemoryMB: 1024, CPUs: 2.0, PIDsLimit: 128},
+		NetworkMode:    NetworkNone,
+		TTL:            45 * time.Minute,
+		ReadOnlyRootfs: false,
+	},
+	"redis-cache": {
+		Name:           "redis-cache",
+		Description:    "Ephemeral Redis in-memory cache & queue sandbox spec (512MB RAM, 1.0 CPU, isolated network)",
+		Profile:        ProfileCoding,
+		Limits:         ResourceLimits{MemoryMB: 512, CPUs: 1.0, PIDsLimit: 64},
+		NetworkMode:    NetworkNone,
+		TTL:            30 * time.Minute,
+		ReadOnlyRootfs: false,
+	},
+	"vector-db": {
+		Name:           "vector-db",
+		Description:    "Vector embedding & RAG database sandbox spec (2048MB RAM, 2.0 CPU, PyPI/HuggingFace allowlist)",
+		Profile:        ProfileCoding,
+		Limits:         ResourceLimits{MemoryMB: 2048, CPUs: 2.0, PIDsLimit: 128},
+		NetworkMode:    NetworkAllowlist,
+		AllowedDomains: []string{"pypi.org", "huggingface.co", "*.huggingface.co"},
+		TTL:            60 * time.Minute,
+		ReadOnlyRootfs: false,
+	},
 }
 
 // ListSpecs returns all built-in CellBox specs.
@@ -135,6 +163,7 @@ func ListSpecs() []Spec {
 	order := []string{
 		"coding", "python-dev", "node-dev", "strict-interpreter", "browser",
 		"data-science", "systems-cpp-rust", "security-audit", "web-scraper", "sql-analytics", "ci-runner", "gpu-ml",
+		"postgres-dev", "redis-cache", "vector-db",
 	}
 	out := make([]Spec, 0, len(order))
 	for _, name := range order {
