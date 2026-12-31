@@ -28,7 +28,7 @@ func TestBrowserController(t *testing.T) {
 	}
 
 	shot, err := ctrl.Execute(ctx, "sb-1", ActionRequest{Action: "screenshot"})
-	if err != nil || shot.ScreenshotBase64 == "" {
+	if err != nil || shot.ScreenshotBase64 == "" || shot.ScreenshotMime == "" {
 		t.Fatalf("screenshot failed: err=%v res=%+v", err, shot)
 	}
 }

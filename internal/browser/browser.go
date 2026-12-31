@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -20,6 +23,7 @@ type ActionRequest struct {
 	Selector   string  `json:"selector,omitempty"`
 	Text       string  `json:"text,omitempty"`
 	Script     string  `json:"script,omitempty"`
+	RenderJS   bool    `json:"render_js,omitempty"`
 	TimeoutSec float64 `json:"timeout_sec,omitempty"`
 }
 
@@ -27,10 +31,12 @@ type ActionRequest struct {
 type ActionResult struct {
 	OK               bool   `json:"ok"`
 	Action           string `json:"action"`
+	Engine           string `json:"engine,omitempty"`
 	URL              string `json:"url,omitempty"`
 	Title            string `json:"title,omitempty"`
 	DOM              string `json:"dom,omitempty"`
 	ScreenshotBase64 string `json:"screenshot_base64,omitempty"`
+	ScreenshotMime   string `json:"screenshot_mime,omitempty"`
 	Output           string `json:"output,omitempty"`
 	DurationMS       int64  `json:"duration_ms"`
 }
@@ -82,20 +88,35 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 		if req.URL == "" {
 			return nil, errors.New("url is required for navigate")
 		}
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
-		if err != nil {
-			return nil, err
+		engine := "http-dom"
+		var dom string
+		statusOK := true
+		if req.RenderJS {
+			if bin := findHeadlessBrowser(); bin != "" {
+				out, err := exec.CommandContext(ctx, bin, "--headless", "--disable-gpu", "--no-sandbox", "--dump-dom", req.URL).Output()
+				if err == nil && len(out) > 0 {
+					dom = string(out)
+					engine = "chromium"
+				}
+			}
 		}
-		resp, err := c.client.Do(httpReq)
-		if err != nil {
-			return nil, err
+		if dom == "" {
+			httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
+			if err != nil {
+				return nil, err
+			}
+			resp, err := c.client.Do(httpReq)
+			if err != nil {
+				return nil, err
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+			if err != nil {
+				return nil, err
+			}
+			dom = string(body)
+			statusOK = resp.StatusCode < 400
 		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-		if err != nil {
-			return nil, err
-		}
-		dom := string(body)
 		title := ""
 		if m := reTitle.FindStringSubmatch(dom); len(m) > 1 {
 			title = strings.TrimSpace(m[1])
@@ -106,8 +127,9 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 		st.dom = dom
 		c.mu.Unlock()
 		return &ActionResult{
-			OK:         resp.StatusCode < 400,
+			OK:         statusOK,
 			Action:     act,
+			Engine:     engine,
 			URL:        req.URL,
 			Title:      title,
 			DOM:        dom,
@@ -144,17 +166,57 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 		c.mu.RLock()
 		u, t := st.url, st.title
 		c.mu.RUnlock()
+		if u != "" {
+			if bin := findHeadlessBrowser(); bin != "" {
+				tmpShot := filepath.Join(os.TempDir(), fmt.Sprintf("cellbox-shot-%d.png", time.Now().UnixNano()))
+				defer os.Remove(tmpShot)
+				cmd := exec.CommandContext(ctx, bin, "--headless", "--disable-gpu", "--no-sandbox", "--window-size=1280,720", "--screenshot="+tmpShot, u)
+				if err := cmd.Run(); err == nil {
+					if pngBytes, rErr := os.ReadFile(tmpShot); rErr == nil && len(pngBytes) > 0 {
+						return &ActionResult{
+							OK:               true,
+							Action:           act,
+							Engine:           "chromium",
+							URL:              u,
+							Title:            t,
+							ScreenshotBase64: base64.StdEncoding.EncodeToString(pngBytes),
+							ScreenshotMime:   "image/png",
+							DurationMS:       time.Since(start).Milliseconds(),
+						}, nil
+					}
+				}
+			}
+		}
 		svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="120"><rect width="100%%" height="100%%" fill="#0f172a"/><text x="16" y="42" fill="#e2e8f0" font-family="monospace" font-size="16">CellBox Browser: %s</text><text x="16" y="76" fill="#94a3b8" font-family="monospace" font-size="13">%s</text></svg>`, t, u)
 		return &ActionResult{
 			OK:               true,
 			Action:           act,
+			Engine:           "svg-fallback",
 			URL:              u,
 			Title:            t,
 			ScreenshotBase64: base64.StdEncoding.EncodeToString([]byte(svg)),
+			ScreenshotMime:   "image/svg+xml",
 			DurationMS:       time.Since(start).Milliseconds(),
 		}, nil
 
 	default:
 		return nil, fmt.Errorf("unsupported browser action %q", req.Action)
 	}
+}
+
+func findHeadlessBrowser() string {
+	for _, name := range []string{"chromium", "google-chrome", "chrome", "msedge"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	for _, p := range []string{
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
 }

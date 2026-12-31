@@ -304,6 +304,7 @@
             <button class="secondary" onclick="runBrowserAction('extract_dom')">Extract DOM</button>
             <button class="secondary" onclick="runBrowserAction('screenshot')">Screenshot</button>
           </div>
+          <img id="browser-shot" style="display:none; max-width:100%; border-radius:8px; margin-bottom:8px; border:1px solid #334155;" />
           <pre class="terminal" id="browser-out"></pre>
         </div>
 
@@ -669,6 +670,11 @@
       if (!activeId) return toast("Select a sandbox first", true);
       const url = document.getElementById("browser-url").value;
       const res = await api(`/v1/sandboxes/${activeId}/browser`, { method: "POST", body: JSON.stringify({ action, url }) });
+      const img = document.getElementById("browser-shot");
+      if (res.screenshot_base64) {
+        img.src = `data:${res.screenshot_mime || "image/png"};base64,${res.screenshot_base64}`;
+        img.style.display = "block";
+      }
       document.getElementById("browser-out").textContent = JSON.stringify(res, null, 2);
     }
     async function batchExecAll() {
@@ -686,6 +692,11 @@
       if (!activeId) return toast("Select a sandbox first", true);
       const url = document.getElementById("browser-url").value;
       const res = await api(`/v1/sandboxes/${activeId}/browser`, { method: "POST", body: JSON.stringify({ action, url }) });
+      const img = document.getElementById("browser-shot");
+      if (res.screenshot_base64) {
+        img.src = `data:${res.screenshot_mime || "image/png"};base64,${res.screenshot_base64}`;
+        img.style.display = "block";
+      }
       document.getElementById("browser-out").textContent = JSON.stringify(res, null, 2);
     }
     loadSpecs().then(refreshAll);
