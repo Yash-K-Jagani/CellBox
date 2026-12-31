@@ -28,6 +28,7 @@ import (
 	"cellbox/internal/interpreter"
 	"cellbox/internal/kernel"
 	"cellbox/internal/metering"
+	"cellbox/internal/otel"
 	"cellbox/internal/pkgcache"
 	"cellbox/internal/policy"
 	"cellbox/internal/pool"
@@ -74,6 +75,7 @@ type Server struct {
 	rateMu          sync.Mutex
 	rateBuckets     map[string]*rateWindow
 	traceSeq        atomic.Uint64
+	traces          *otel.Recorder
 	stateStore      *store.Store
 	execHist        [5]atomic.Int64 // <=10ms, <=50ms, <=250ms, <=1000ms, +Inf
 	execSumMS       atomic.Int64
@@ -124,6 +126,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		auth:            auth.NewKeyStore(),
 		mux:             http.NewServeMux(),
 		rateBuckets:     make(map[string]*rateWindow),
+		traces:          otel.NewRecorder(500),
 		artifacts:       make(map[string][]artifactEntry),
 	}
 	s.routes()
@@ -283,11 +286,26 @@ func (s *Server) allowRate(tenant string) bool {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	traceID := r.Header.Get("X-CellBox-Trace-ID")
-	if traceID == "" {
-		traceID = fmt.Sprintf("cb-%d-%d", time.Now().UnixMilli(), s.traceSeq.Add(1))
+	reqStart := time.Now()
+	traceID, parentSpanID, spanID, traceparent := otel.ParseOrCreateTraceparent(r.Header.Get("traceparent"))
+	if custom := r.Header.Get("X-CellBox-Trace-ID"); custom != "" {
+		traceID = custom
 	}
 	w.Header().Set("X-CellBox-Trace-ID", traceID)
+	w.Header().Set("traceparent", traceparent)
+	defer func() {
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			s.traces.Record(otel.Span{
+				TraceID:    traceID,
+				SpanID:     spanID,
+				ParentID:   parentSpanID,
+				Name:       r.Method + " " + r.URL.Path,
+				Status:     200,
+				StartTime:  reqStart,
+				DurationMS: time.Since(reqStart).Milliseconds(),
+			})
+		}
+	}()
 
 	tenant := "default"
 	if s.auth.Enabled() && strings.HasPrefix(r.URL.Path, "/v1/") {
@@ -341,6 +359,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/policy", s.handleGetPolicy)
 	s.mux.HandleFunc("PUT /v1/policy", s.handleSetPolicy)
 	s.mux.HandleFunc("GET /v1/stats", s.handleStats)
+	s.mux.HandleFunc("GET /v1/traces", s.handleTraces)
 	s.mux.HandleFunc("GET /v1/events/ws", s.handleEventsWS)
 	s.mux.HandleFunc("POST /v1/state/save", s.handleSaveState)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
@@ -590,6 +609,10 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request) {
 	valid, count := s.audit.VerifyChain()
 	writeJSON(w, http.StatusOK, map[string]any{"valid": valid, "events_checked": count})
+}
+
+func (s *Server) handleTraces(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"spans": s.traces.Recent(100)})
 }
 
 func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
