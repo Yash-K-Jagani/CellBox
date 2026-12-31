@@ -1,19 +1,21 @@
 package metering
 
 import (
+	"fmt"
 	"sync"
 	"time"
 )
 
 // TenantUsage aggregates compute and API usage metrics for a tenant.
 type TenantUsage struct {
-	TenantID         string `json:"tenant_id"`
-	SandboxesCreated int64  `json:"sandboxes_created"`
-	ActiveSandboxes  int64  `json:"active_sandboxes"`
-	ExecCalls        int64  `json:"exec_calls"`
-	CodeRuns         int64  `json:"code_runs"`
-	TotalExecMS      int64  `json:"total_exec_ms"`
-	SandboxSeconds   int64  `json:"sandbox_seconds"`
+	TenantID         string  `json:"tenant_id"`
+	SandboxesCreated int64   `json:"sandboxes_created"`
+	ActiveSandboxes  int64   `json:"active_sandboxes"`
+	ExecCalls        int64   `json:"exec_calls"`
+	CodeRuns         int64   `json:"code_runs"`
+	TotalExecMS      int64   `json:"total_exec_ms"`
+	SandboxSeconds   int64   `json:"sandbox_seconds"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd"`
 }
 
 // Ledger tracks per-tenant usage in a thread-safe in-memory store.
@@ -110,6 +112,11 @@ func (l *Ledger) RecordCodeRun(tenantID string, durationMS int64) {
 	}
 }
 
+func withCost(u TenantUsage) TenantUsage {
+	u.EstimatedCostUSD = float64(u.SandboxSeconds)*0.00001 + float64(u.ExecCalls+u.CodeRuns)*0.000002
+	return u
+}
+
 // Get returns a snapshot of usage for a specific tenant.
 func (l *Ledger) Get(tenantID string) TenantUsage {
 	if tenantID == "" {
@@ -118,7 +125,7 @@ func (l *Ledger) Get(tenantID string) TenantUsage {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	if u, ok := l.tenants[tenantID]; ok {
-		return *u
+		return withCost(*u)
 	}
 	return TenantUsage{TenantID: tenantID}
 }
@@ -129,7 +136,14 @@ func (l *Ledger) List() []TenantUsage {
 	defer l.mu.RUnlock()
 	out := make([]TenantUsage, 0, len(l.tenants))
 	for _, u := range l.tenants {
-		out = append(out, *u)
+		out = append(out, withCost(*u))
 	}
 	return out
+}
+
+// ExportCSV formats a tenant's usage summary as a CSV string.
+func (l *Ledger) ExportCSV(tenantID string) string {
+	u := l.Get(tenantID)
+	return fmt.Sprintf("tenant_id,sandboxes_created,active_sandboxes,exec_calls,code_runs,total_exec_ms,sandbox_seconds,estimated_cost_usd\n%s,%d,%d,%d,%d,%d,%d,%.6f\n",
+		u.TenantID, u.SandboxesCreated, u.ActiveSandboxes, u.ExecCalls, u.CodeRuns, u.TotalExecMS, u.SandboxSeconds, u.EstimatedCostUSD)
 }

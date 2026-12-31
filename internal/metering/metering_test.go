@@ -1,6 +1,9 @@
 package metering
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMeteringLedger(t *testing.T) {
 	l := NewLedger()
@@ -15,10 +18,13 @@ func TestMeteringLedger(t *testing.T) {
 
 	l.RecordSandboxDestroyed("cb-1")
 	u2 := l.Get("acme")
-	if u2.ActiveSandboxes != 0 || u2.SandboxSeconds < 1 {
+	if u2.ActiveSandboxes != 0 || u2.SandboxSeconds < 1 || u2.EstimatedCostUSD <= 0 {
 		t.Fatalf("unexpected usage after destroy: %+v", u2)
 	}
 	if len(l.List()) != 1 {
 		t.Fatalf("expected 1 tenant in list")
+	}
+	if csvOut := l.ExportCSV("acme"); !strings.Contains(csvOut, "acme,1,0,1,1,57") {
+		t.Fatalf("unexpected CSV export: %q", csvOut)
 	}
 }

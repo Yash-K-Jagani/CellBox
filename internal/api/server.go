@@ -403,6 +403,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/cluster/sandboxes", s.handleClusterDestroyAll)
 	s.mux.HandleFunc("GET /v1/usage", s.handleListUsage)
 	s.mux.HandleFunc("GET /v1/usage/{tenantId}", s.handleGetUsage)
+	s.mux.HandleFunc("GET /v1/usage/{tenantId}/export", s.handleExportUsage)
 	s.mux.HandleFunc("POST /mcp", s.handleMCP)
 }
 
@@ -1234,6 +1235,22 @@ func (s *Server) handleGetUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.metering.Get(tenantID))
+}
+
+func (s *Server) handleExportUsage(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("tenantId")
+	if sk, ok := r.Context().Value(ctxKeyAuth).(auth.ScopedKey); ok && sk.Role != auth.RoleAdmin && sk.TenantID != tenantID {
+		writeError(w, http.StatusForbidden, auth.ErrForbidden)
+		return
+	}
+	if strings.EqualFold(r.URL.Query().Get("format"), "json") {
+		writeJSON(w, http.StatusOK, s.metering.Get(tenantID))
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", tenantID+"-usage.csv"))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(s.metering.ExportCSV(tenantID)))
 }
 
 func (s *Server) handleDestroySandbox(w http.ResponseWriter, r *http.Request) {
