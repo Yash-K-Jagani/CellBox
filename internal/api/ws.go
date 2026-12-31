@@ -5,9 +5,11 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -134,6 +136,28 @@ func (wc *wsConn) ReadText() (string, error) {
 	}
 }
 
+func parseTTYResize(msg string) (int, int, bool) {
+	trimmed := strings.TrimSpace(msg)
+	if !strings.HasPrefix(trimmed, "{") {
+		return 0, 0, false
+	}
+	var ctrl struct {
+		Type string `json:"type"`
+		Cols int    `json:"cols"`
+		Rows int    `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &ctrl); err != nil || ctrl.Type != "resize" {
+		return 0, 0, false
+	}
+	if ctrl.Cols <= 0 {
+		ctrl.Cols = 120
+	}
+	if ctrl.Rows <= 0 {
+		ctrl.Rows = 32
+	}
+	return ctrl.Cols, ctrl.Rows, true
+}
+
 type wsWriter struct {
 	wc *wsConn
 }
@@ -159,10 +183,16 @@ func (s *Server) handleTTY(w http.ResponseWriter, r *http.Request) {
 
 	_ = wc.WriteText("CellBox interactive shell connected (" + id + "). Type commands and press Enter.\n$ ")
 	outW := &wsWriter{wc: wc}
+	ttyEnv := map[string]string{"TERM": "xterm-256color", "COLUMNS": "120", "LINES": "32"}
 	for {
 		line, err := wc.ReadText()
 		if err != nil {
 			return
+		}
+		if cols, rows, ok := parseTTYResize(line); ok {
+			ttyEnv["COLUMNS"] = strconv.Itoa(cols)
+			ttyEnv["LINES"] = strconv.Itoa(rows)
+			continue
 		}
 		cmd := strings.TrimSpace(line)
 		if cmd == "" {
@@ -173,7 +203,7 @@ func (s *Server) handleTTY(w http.ResponseWriter, r *http.Request) {
 			_ = wc.WriteText("bye\n")
 			return
 		}
-		code, execErr := s.mgr.ExecStream(r.Context(), id, sandbox.ExecRequest{Shell: cmd}, outW, outW)
+		code, execErr := s.mgr.ExecStream(r.Context(), id, sandbox.ExecRequest{Shell: cmd, Env: ttyEnv}, outW, outW)
 		if execErr != nil {
 			_ = wc.WriteText("[error] " + execErr.Error() + "\n$ ")
 			continue

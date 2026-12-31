@@ -75,6 +75,10 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 	}
 	srv.SetRateLimit(1000)
 
+	if cols, rows, ok := parseTTYResize(`{"type":"resize","cols":140,"rows":40}`); !ok || cols != 140 || rows != 40 {
+		t.Fatalf("parseTTYResize failed: %d %d %v", cols, rows, ok)
+	}
+
 	// 2. Persistent Volume lifecycle
 	code, vol := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/volumes", map[string]any{"name": "e2e-vol"})
 	if code != http.StatusCreated {

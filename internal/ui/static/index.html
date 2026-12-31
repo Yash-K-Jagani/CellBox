@@ -200,6 +200,8 @@
             <button onclick="connectTTY()">Connect WS TTY</button>
             <input id="tty-in" class="mono" placeholder="Type command and press Enter..." onkeydown="if(event.key==='Enter')sendTTY()" />
             <button class="secondary" onclick="sendTTY()">Send</button>
+            <button class="secondary" onclick="resizeTTY(120, 36)">Resize 120x36</button>
+            <button class="secondary" onclick="document.getElementById('tty-out').textContent=''">Clear</button>
           </div>
           <pre class="terminal" id="tty-out"></pre>
         </div>
@@ -439,8 +441,14 @@
       out.textContent = "";
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       ttyWS = new WebSocket(`${proto}//${location.host}/v1/sandboxes/${activeId}/tty`);
-      ttyWS.onmessage = (e) => { out.textContent += e.data; out.scrollTop = out.scrollHeight; };
+      ttyWS.onopen = () => resizeTTY(120, 36);
+      ttyWS.onmessage = (e) => { out.textContent += e.data.replace(/\x1b\[[0-9;]*m/g, ""); out.scrollTop = out.scrollHeight; };
       ttyWS.onclose = () => { out.textContent += "\n[disconnected]\n"; };
+    }
+    function resizeTTY(cols, rows) {
+      if (ttyWS && ttyWS.readyState === 1) {
+        ttyWS.send(JSON.stringify({ type: "resize", cols, rows }));
+      }
     }
     function sendTTY() {
       const inp = document.getElementById("tty-in");
