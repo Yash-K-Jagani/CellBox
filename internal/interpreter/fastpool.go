@@ -89,9 +89,18 @@ func (fp *FastPool) Close() {
 	}
 	fp.mu.Unlock()
 
-	fp.wg.Wait()
 	for _, w := range all {
 		fp.killWorker(w)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		fp.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
 	}
 }
 

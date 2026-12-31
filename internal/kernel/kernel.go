@@ -207,7 +207,7 @@ func (m *Manager) ensureStarted(ctx context.Context, sbID, lang string, defaultP
 			return 0, fmt.Errorf("start local %s kernel: %w", lang, err)
 		}
 
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			resp, hErr := m.httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
 			if hErr == nil {

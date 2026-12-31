@@ -455,6 +455,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return map[string]string{"error": err.Error()}, true
 		}
+		if s.kernel != nil {
+			s.kernel.StopSandbox(args.SandboxID)
+		}
 		var err error
 		if s.pool != nil {
 			err = s.pool.Release(ctx, args.SandboxID)
@@ -552,6 +555,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			wg.Add(1)
 			go func(sbID string) {
 				defer wg.Done()
+				if s.kernel != nil {
+					s.kernel.StopSandbox(sbID)
+				}
 				if err := s.mgr.Destroy(ctx, sbID); err == nil {
 					mu.Lock()
 					destroyed++
