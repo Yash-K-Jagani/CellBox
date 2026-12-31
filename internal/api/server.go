@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,6 +79,18 @@ type Server struct {
 	execSumMS       atomic.Int64
 	codeHist        [5]atomic.Int64
 	codeSumMS       atomic.Int64
+	artMu           sync.RWMutex
+	artifacts       map[string][]artifactEntry
+}
+
+type artifactEntry struct {
+	ID        string    `json:"id"`
+	SandboxID string    `json:"sandbox_id"`
+	Path      string    `json:"path"`
+	SHA256    string    `json:"sha256"`
+	SizeBytes int       `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
+	data      []byte
 }
 
 type rateWindow struct {
@@ -110,6 +124,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		auth:            auth.NewKeyStore(),
 		mux:             http.NewServeMux(),
 		rateBuckets:     make(map[string]*rateWindow),
+		artifacts:       make(map[string][]artifactEntry),
 	}
 	s.routes()
 	return s
@@ -362,6 +377,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}/locks", s.handleReleaseLock)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/memory", s.handleGetMemory)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/memory", s.handleSetMemory)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/artifacts", s.handleCaptureArtifact)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/artifacts", s.handleListArtifacts)
 	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 		s.mux.HandleFunc(method+" /v1/sandboxes/{id}/preview/{port}", s.handlePreviewProxy)
 		s.mux.HandleFunc(method+" /v1/sandboxes/{id}/preview/{port}/{rest...}", s.handlePreviewProxy)
@@ -2001,6 +2018,44 @@ func (s *Server) handleSetMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "key": req.Key})
+}
+
+func (s *Server) handleCaptureArtifact(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Path == "" {
+		writeError(w, http.StatusBadRequest, errors.New("path is required"))
+		return
+	}
+	data, err := s.mgr.ReadFile(r.Context(), id, req.Path)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	sum := sha256.Sum256(data)
+	entry := artifactEntry{
+		ID:        fmt.Sprintf("art-%d", s.traceSeq.Add(1)),
+		SandboxID: id,
+		Path:      req.Path,
+		SHA256:    hex.EncodeToString(sum[:]),
+		SizeBytes: len(data),
+		CreatedAt: time.Now().UTC(),
+		data:      data,
+	}
+	s.artMu.Lock()
+	s.artifacts[id] = append(s.artifacts[id], entry)
+	s.artMu.Unlock()
+	writeJSON(w, http.StatusCreated, entry)
+}
+
+func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.artMu.RLock()
+	list := append([]artifactEntry(nil), s.artifacts[id]...)
+	s.artMu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{"artifacts": list})
 }
 
 func (s *Server) handlePreviewProxy(w http.ResponseWriter, r *http.Request) {

@@ -138,6 +138,14 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 		t.Fatalf("read file failed: %d %v", code, fRes)
 	}
 
+	// Capture artifact with SHA-256 provenance
+	code, artRes := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/"+sbID+"/artifacts", map[string]any{
+		"path": "/workspace/hello.txt",
+	})
+	if code != http.StatusCreated || artRes["sha256"] == "" {
+		t.Fatalf("capture artifact failed: %d %v", code, artRes)
+	}
+
 	// Workspace tar export + import round-trip
 	expResp, expErr := cli.Get(ts.URL + "/v1/sandboxes/" + sbID + "/export")
 	if expErr != nil || expResp.StatusCode != http.StatusOK {
