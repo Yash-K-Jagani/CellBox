@@ -186,6 +186,8 @@
           <button class="tab" onclick="setTab('browser', this)">Browser</button>
           <button class="tab" onclick="setTab('preview', this)">Preview</button>
           <button class="tab" onclick="setTab('notebook', this)">Notebook</button>
+          <button class="tab" onclick="setTab('workflows', this)">Workflows</button>
+          <button class="tab" onclick="setTab('collab', this)">Collab</button>
         </div>
 
         <div id="tab-shell">
@@ -336,6 +338,38 @@
           <div id="nb-cells"></div>
         </div>
 
+        <div id="tab-workflows" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <button onclick="runStudioWorkflow()">Run DAG Workflow</button>
+            <span class="muted mono" id="wf-summary"></span>
+          </div>
+          <textarea id="wf-json" class="code" style="min-height:110px;">{
+  "name": "studio-dag",
+  "steps": [
+    {"id": "calc", "language": "math", "code": "sqrt(144) + 2**3"},
+    {"id": "hash", "language": "crypto", "code": "cellbox"},
+    {"id": "final", "depends_on": ["calc", "hash"], "shell": "echo all-done"}
+  ]
+}</textarea>
+          <pre class="terminal" id="wf-out" style="margin-top:8px;"></pre>
+        </div>
+
+        <div id="tab-collab" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <input id="lock-res" class="mono" value="/workspace/main.py" placeholder="Resource path" />
+            <input id="lock-owner" class="mono" value="agent-1" placeholder="Agent ID" />
+            <button onclick="acquireCollabLock()">Acquire Lock</button>
+            <button class="secondary" onclick="releaseCollabLock()">Release Lock</button>
+          </div>
+          <div class="row" style="margin-bottom:8px;">
+            <input id="mem-key" class="mono" placeholder="Scratchpad Key" value="plan" />
+            <input id="mem-val" class="mono" placeholder="Value" value="step-1-complete" />
+            <button onclick="setCollabMemory()">Save Memory</button>
+            <button class="secondary" onclick="loadCollabMemory()">Refresh Memory</button>
+          </div>
+          <pre class="terminal" id="collab-out"></pre>
+        </div>
+
         <div id="tab-eval" style="display:none;">
           <div class="row" style="margin-bottom:8px;">
             <button onclick="runEvalSuite()">Run Eval Suite</button>
@@ -413,7 +447,7 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","eval","control","audit","replay","fleet","browser","preview","notebook"].forEach(t => {
+      ["shell","tty","code","files","eval","control","audit","replay","fleet","browser","preview","notebook","workflows","collab"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
@@ -423,6 +457,7 @@
       if (name === "audit") loadAudit();
       if (name === "replay") loadReplay();
       if (name === "fleet") loadFleet();
+      if (name === "collab") loadCollabMemory();
     }
     async function runEvalSuite() {
       const suite = JSON.parse(document.getElementById("eval-json").value);
@@ -809,6 +844,39 @@
     function addNotebookCell() {
       nbCells.push({ code: "", out: "" });
       renderNotebook();
+    async function runStudioWorkflow() {
+      const wf = JSON.parse(document.getElementById("wf-json").value);
+      document.getElementById("wf-summary").textContent = "Running...";
+      const rep = await api("/v1/workflows", { method: "POST", body: JSON.stringify(wf) });
+      document.getElementById("wf-summary").textContent = `Succeeded ${rep.succeeded}/${rep.total} in ${rep.duration_ms}ms`;
+      document.getElementById("wf-out").textContent = JSON.stringify(rep, null, 2);
+    }
+    async function acquireCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "POST", body: JSON.stringify({ resource, owner, ttl_sec: 60 }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function releaseCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "DELETE", body: JSON.stringify({ resource, owner }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function setCollabMemory() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const key = document.getElementById("mem-key").value.trim();
+      const value = document.getElementById("mem-val").value;
+      await api(`/v1/sandboxes/${activeId}/memory`, { method: "POST", body: JSON.stringify({ key, value }) });
+      await loadCollabMemory();
+    }
+    async function loadCollabMemory() {
+      if (!activeId) return;
+      const res = await api(`/v1/sandboxes/${activeId}/memory`);
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
     }
     async function runNotebookCell(i) {
       if (!activeId) return toast("Select a sandbox first", true);
@@ -827,6 +895,39 @@
       }
     }
     renderNotebook();
+    async function runStudioWorkflow() {
+      const wf = JSON.parse(document.getElementById("wf-json").value);
+      document.getElementById("wf-summary").textContent = "Running...";
+      const rep = await api("/v1/workflows", { method: "POST", body: JSON.stringify(wf) });
+      document.getElementById("wf-summary").textContent = `Succeeded ${rep.succeeded}/${rep.total} in ${rep.duration_ms}ms`;
+      document.getElementById("wf-out").textContent = JSON.stringify(rep, null, 2);
+    }
+    async function acquireCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "POST", body: JSON.stringify({ resource, owner, ttl_sec: 60 }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function releaseCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "DELETE", body: JSON.stringify({ resource, owner }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function setCollabMemory() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const key = document.getElementById("mem-key").value.trim();
+      const value = document.getElementById("mem-val").value;
+      await api(`/v1/sandboxes/${activeId}/memory`, { method: "POST", body: JSON.stringify({ key, value }) });
+      await loadCollabMemory();
+    }
+    async function loadCollabMemory() {
+      if (!activeId) return;
+      const res = await api(`/v1/sandboxes/${activeId}/memory`);
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
     async function batchExecAll() {
       const shell = document.getElementById("fleet-cmd").value;
       const res = await api("/v1/sandboxes/batch", { method: "POST", body: JSON.stringify({ action: "exec", all: true, shell }) });
@@ -880,6 +981,39 @@
     function addNotebookCell() {
       nbCells.push({ code: "", out: "" });
       renderNotebook();
+    async function runStudioWorkflow() {
+      const wf = JSON.parse(document.getElementById("wf-json").value);
+      document.getElementById("wf-summary").textContent = "Running...";
+      const rep = await api("/v1/workflows", { method: "POST", body: JSON.stringify(wf) });
+      document.getElementById("wf-summary").textContent = `Succeeded ${rep.succeeded}/${rep.total} in ${rep.duration_ms}ms`;
+      document.getElementById("wf-out").textContent = JSON.stringify(rep, null, 2);
+    }
+    async function acquireCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "POST", body: JSON.stringify({ resource, owner, ttl_sec: 60 }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function releaseCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "DELETE", body: JSON.stringify({ resource, owner }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function setCollabMemory() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const key = document.getElementById("mem-key").value.trim();
+      const value = document.getElementById("mem-val").value;
+      await api(`/v1/sandboxes/${activeId}/memory`, { method: "POST", body: JSON.stringify({ key, value }) });
+      await loadCollabMemory();
+    }
+    async function loadCollabMemory() {
+      if (!activeId) return;
+      const res = await api(`/v1/sandboxes/${activeId}/memory`);
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
     }
     async function runNotebookCell(i) {
       if (!activeId) return toast("Select a sandbox first", true);
@@ -898,6 +1032,39 @@
       }
     }
     renderNotebook();
+    async function runStudioWorkflow() {
+      const wf = JSON.parse(document.getElementById("wf-json").value);
+      document.getElementById("wf-summary").textContent = "Running...";
+      const rep = await api("/v1/workflows", { method: "POST", body: JSON.stringify(wf) });
+      document.getElementById("wf-summary").textContent = `Succeeded ${rep.succeeded}/${rep.total} in ${rep.duration_ms}ms`;
+      document.getElementById("wf-out").textContent = JSON.stringify(rep, null, 2);
+    }
+    async function acquireCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "POST", body: JSON.stringify({ resource, owner, ttl_sec: 60 }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function releaseCollabLock() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const resource = document.getElementById("lock-res").value.trim();
+      const owner = document.getElementById("lock-owner").value.trim();
+      const res = await api(`/v1/sandboxes/${activeId}/locks`, { method: "DELETE", body: JSON.stringify({ resource, owner }) });
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function setCollabMemory() {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const key = document.getElementById("mem-key").value.trim();
+      const value = document.getElementById("mem-val").value;
+      await api(`/v1/sandboxes/${activeId}/memory`, { method: "POST", body: JSON.stringify({ key, value }) });
+      await loadCollabMemory();
+    }
+    async function loadCollabMemory() {
+      if (!activeId) return;
+      const res = await api(`/v1/sandboxes/${activeId}/memory`);
+      document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
     loadSpecs().then(refreshAll);
     (function connectEventsWS() {
       try {
