@@ -19,6 +19,7 @@ import (
 	"cellbox/internal/audit"
 	"cellbox/internal/cluster"
 	"cellbox/internal/driver/docker"
+	"cellbox/internal/driver/k8s"
 	"cellbox/internal/driver/local"
 	"cellbox/internal/driver/osbox"
 	"cellbox/internal/driver/podman"
@@ -178,8 +179,10 @@ func newDriver(name, image string) (sandbox.Driver, func() error, error) {
 		return podman.NewDriver("podman", image), func() error { return nil }, nil
 	case "containerd", "nerdctl":
 		return podman.NewDriver("nerdctl", image), func() error { return nil }, nil
+	case "k8s", "kubernetes":
+		return k8s.NewDriver("", image), func() error { return nil }, nil
 	default:
-		return nil, nil, fmt.Errorf("unknown driver %q (supported: docker, local, os, wasm, podman, containerd)", name)
+		return nil, nil, fmt.Errorf("unknown driver %q (supported: docker, local, os, wasm, podman, containerd, k8s)", name)
 	}
 }
 
