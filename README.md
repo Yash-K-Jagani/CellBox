@@ -1,52 +1,69 @@
 # CellBox
 
-**CellBox** is a local-first, production-ready AI agent sandbox written in Go. It provides hardened Docker/OCI, Firecracker microVM, and zero-Docker local isolation for coding/repo agents and code interpreters—with a warm container pool, HTTPS secret-injecting egress proxy, stateful Python/Node REPL kernels, parallel forking, policy guardrails, WebSocket TTY, MCP server, and an embedded Web Dashboard (**CellBox Studio**).
+**CellBox** is a local-first, high-speed AI agent sandbox platform written in Go. It provides hardened Docker/OCI (including NVIDIA GPU passthrough), OS-level isolation (`osbox` with Windows Job Objects & Linux process/ulimit caps), WASI/WebAssembly (`wasm`), Firecracker microVM, and zero-Docker local isolation—with a warm pool, pure-Go in-process evaluators, stateful Python/Node REPL kernels, persistent volumes & S3 snapshots, headless browser automation, secret vault scrubbing, multi-sandbox DAG workflows, scheduled jobs, MCP server, and **CellBox Studio** Web UI.
 
 ## Core Capabilities
 
 - **Pluggable Isolation Drivers**:
-  - `docker` (`internal/driver/docker`): `--cap-drop=ALL`, `no-new-privileges`, non-root `sandbox` user, read-only rootfs with writable `/workspace` and `/tmp`, CPU/memory/PID limits, live `Stats`, `Pause`/`Unpause`, and `--runtime runsc` (gVisor) / `kata` support.
-  - `local` (`internal/driver/local`): Zero-Docker isolated temp-workspace driver for fast local dev and CI.
+  - `docker` (`internal/driver/docker`): `--cap-drop=ALL`, `no-new-privileges`, read-only rootfs, CPU/memory/PID limits, NVIDIA GPU `DeviceRequests` (`gpu-ml` spec), live `Stats`, `Pause`/`Unpause`, and `--runtime runsc` (gVisor) / `kata`.
+  - `os` / `osbox` (`internal/driver/osbox`): Zero-Docker OS-level isolation with Windows Job Objects (RAM, active PIDs, UI restrictions, kill-on-close), Linux `ulimit`/process-group isolation, and scrubbed host secrets.
+  - `wasm` (`internal/driver/wasm`): WASI / WebAssembly sandbox driver with per-sandbox `/workspace` isolation and built-in binary validation (`wasm-validate`).
+  - `local` (`internal/driver/local`): Fast zero-Docker isolated temp-workspace driver with cached root path resolution.
   - `firecracker` (`internal/driver/firecracker` + `cmd/cellbox-guest`): Linux KVM microVM driver + static guest agent.
-- **Warm Pool & Idle Auto-Pause** (`internal/pool`, `internal/sandbox/manager.go`): Pre-warms idle sandboxes with TTL freshness checks, auto-pauses idle sandboxes (`--idle-pause`), and transparently wakes them on `Exec` or file operations.
-- **Code Interpreter & Stateful Kernels** (`internal/interpreter`, `internal/kernel`): Run one-shot `python`, `javascript` (`node`), `bash`, and `sh` snippets, or persistent stateful Python/Node REPL kernels (`/v1/sandboxes/{id}/kernel/exec`).
-- **HTTPS Secret-Injecting Egress Proxy** (`internal/proxy`): Ephemeral ECDSA CA + selective TLS termination for approved domains, SSRF private/metadata IP blocking, and connection-pooled HTTP transport.
-- **Snapshots, Templates & Parallel Forking** (`internal/snapshot`): Gzip-compressed `/workspace` checkpoints, named pre-baked templates (`/v1/templates`), and parallel sandbox forking (`/v1/sandboxes/{id}/fork`).
-- **Git Tools & Live Sync** (`internal/api`, `cmd/cellbox`): `git status`, `git diff`, `git apply`, shallow `git clone`, and `cellbox sync <local-dir> <sandbox-id>`.
-- **Security, RBAC & Observability** (`internal/policy`, `internal/auth`, `internal/audit`, `internal/events`): Policy-as-code command/path guardrails, scoped multi-tenant RBAC keys (`admin`, `operator`, `readonly`, per-tenant `max_sandboxes`), HMAC-signed webhooks, audit ring buffer + `--state-file` persistence, Prometheus `/metrics`, and OpenAPI 3.1 (`/openapi.json`).
-- **Cluster Mode** (`internal/cluster`, `cellbox worker`): Worker registration, least-loaded auto-placement (`--cluster-schedule`), and sticky reverse-proxying.
-- **Interfaces**: Embedded **CellBox Studio** Web UI (`/`), HTTP/SSE/WebSocket API, MCP server (`stdio` and `POST /mcp`), Python SDK + `CellBoxToolkit` (`sdk/python`), and TypeScript SDK (`sdk/typescript`).
+- **High-Speed Code Interpreter & Stateful Kernels** (`internal/interpreter`, `internal/kernel`):
+  - Pure-Go in-process evaluators (`math`, `json`, `csv`, `ini`, `crypto`, `markdown`, `html`, `regex`, `diff`, `xml`, `base64`, `url`, `jwt`, `uuid`, `yaml`) executing in microseconds.
+  - Pre-warmed `FastPool` workers + parallel content-addressed `CompileCache` + stateful Python/Node REPL kernels (`/v1/sandboxes/{id}/kernel/exec`).
+- **Multi-Sandbox Fleet, Workflows & Scheduling**:
+  - Fleet overview (`GET /v1/sandboxes/summary`) and parallel batch operations (`POST /v1/sandboxes/batch` for `create`/`exec`/`destroy`).
+  - Multi-sandbox DAG workflow runner (`POST /v1/workflows`) and recurring scheduled jobs (`POST /v1/schedules`, `schedule.Start`).
+  - Multi-agent coordination (`POST /v1/sandboxes/{id}/locks`, `POST /v1/sandboxes/{id}/memory`).
+- **Browser, Preview Proxy, Vault & Time-Travel Replay**:
+  - Headless Chromium/Edge & HTTP+DOM browser automation (`POST /v1/sandboxes/{id}/browser`).
+  - Reverse-proxied live preview URLs (`/v1/sandboxes/{id}/preview/{port}/`).
+  - Secret Vault (`POST /v1/secrets`) with automatic `[REDACTED:<NAME>]` scrubbing on outputs.
+  - Session recorder (`GET /v1/sandboxes/{id}/recording`) and Time-Travel Fork-at-Frame (`POST /v1/sandboxes/{id}/replay/{seq}/fork`).
+- **Volumes, S3 Snapshots, Package Cache & Cluster Mode**:
+  - Persistent volumes (`/v1/volumes`, `/v1/volumes/{id}/sync` to S3/MinIO) and S3 SigV4 snapshot backend (`POST /v1/snapshots/gc`).
+  - Shared read-through package cache (`/v1/pkgcache/{ecosystem}/{key}`, `/v1/pkgcache/gc`) and pre-built Dockerfiles (`images/`).
+  - Multi-node cluster registry (`cellbox worker`), heartbeats, stale eviction (`/v1/cluster/evict`), and live sandbox migration (`/v1/cluster/migrate`).
+- **Observability, Security & Studio UI**:
+  - Scoped RBAC keys, per-tenant rate-limit quotas, `X-CellBox-Trace-ID` headers, HMAC-signed webhooks with retries, real-time `/v1/events/ws` stream, Prometheus `/metrics` histograms, OpenAPI 3.1 (`/openapi.json`), and `--state-file` persistence.
+  - **CellBox Studio** (`/`): Shell SSE, Interactive WS TTY with resize, Code Interpreter, Multi-Cell Notebook, Files + Tar Export/Import, Eval Runner, Replay + Fork-at-Frame, Fleet, Browser, Preview iframe, Secrets & Schedules.
 
 ## Quick Start
 
 ```bash
-# 1. Build the base Docker image (optional if using --driver local)
-docker build -t cellbox-base:latest -f docker/base.Dockerfile .
-
-# 2. Build CellBox
+# Build CellBox
 go build -ldflags="-s -w" -o cellbox ./cmd/cellbox
 
-# 3. Verify environment
+# Verify environment and list specs
 ./cellbox doctor
 ./cellbox specs
 
-# 4. Run commands or code
-./cellbox run -- "git --version && python3 --version && node --version"
-./cellbox code --lang python "print(sum(range(10)))"
+# Run commands or code (use --driver local or --driver os without Docker)
+./cellbox run --driver os -- "python3 --version"
+./cellbox code --driver local --lang math "sqrt(144) + 2**3"
 
-# 5. Start CellBox Studio + HTTP/SSE/WS/MCP Daemon
-./cellbox daemon --addr 127.0.0.1:8080 --pool 2 --allow-domains pypi.org,github.com
+# Start CellBox Studio + HTTP/SSE/WS/MCP Daemon
+./cellbox daemon --driver local --addr 127.0.0.1:8080 --pool 2
+
+# Inspect live fleet or generate MCP client config
+./cellbox fleet --addr http://127.0.0.1:8080
+./cellbox mcp-config --driver local
 ```
 
-## MCP Configuration (`stdio` or HTTP)
+## SDKs & Agent Integrations
 
-```json
-{
-  "mcpServers": {
-    "cellbox": {
-      "command": "cellbox",
-      "args": ["mcp"]
-    }
-  }
-}
+- **Python (`sdk/python`)**: `CellBoxClient`, `AsyncCellBoxClient`, `CellBoxToolkit`, `CellBoxLangChainTools`, and `CellBoxADKToolset` (Google ADK).
+- **TypeScript (`sdk/typescript`)**: `CellBoxClient` with `execStream`, `runWorkflow`, `batchCreateSandboxes`, `batchExecSandboxes`, and `getRecording`.
+
+```python
+from cellbox import CellBoxClient
+from cellbox.integrations import CellBoxLangChainTools, CellBoxADKToolset
+
+client = CellBoxClient("http://127.0.0.1:8080")
+with client.sandbox(spec="coding") as sb:
+    print(sb.kernel_exec("python", "print(6 * 7)")["stdout"])
+    lc_tools = CellBoxLangChainTools(sb).to_langchain_tools()
+    adk_tools = CellBoxADKToolset(sb).as_adk_tools()
 ```
