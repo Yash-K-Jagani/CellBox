@@ -109,6 +109,23 @@ func (p *AllowlistProxy) Stats() Stats {
 	}
 }
 
+// SetSecretHeader injects or updates a secret HTTP header for outbound requests to domain.
+func (p *AllowlistProxy) SetSecretHeader(domain, header, value string) {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain == "" || header == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.secretHeaders == nil {
+		p.secretHeaders = make(map[string]map[string]string)
+	}
+	if p.secretHeaders[domain] == nil {
+		p.secretHeaders[domain] = make(map[string]string)
+	}
+	p.secretHeaders[domain][header] = value
+	p.mu.Unlock()
+}
+
 // Start begins listening and serving proxy requests.
 func (p *AllowlistProxy) Start() error {
 	ln, err := net.Listen("tcp", p.listenAddr)
