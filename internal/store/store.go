@@ -7,11 +7,15 @@ import (
 	"sync"
 
 	"cellbox/internal/audit"
+	"cellbox/internal/policy"
+	"cellbox/internal/volume"
 )
 
 // State represents persisted CellBox daemon metadata.
 type State struct {
-	AuditEvents []audit.Event `json:"audit_events,omitempty"`
+	AuditEvents []audit.Event   `json:"audit_events,omitempty"`
+	Volumes     []volume.Volume `json:"volumes,omitempty"`
+	Policy      *policy.Policy  `json:"policy,omitempty"`
 }
 
 // Store persists CellBox state atomically to a JSON file on disk.

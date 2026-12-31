@@ -48,6 +48,9 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 	runner.SetCompileCache(interpreter.NewCompileCache())
 	snaps := snapshot.NewManager(mgr, t.TempDir())
 	srv := NewServer(mgr, nil, runner, snaps)
+	if err := srv.EnablePersistence(t.TempDir() + "/state.json"); err != nil {
+		t.Fatalf("EnablePersistence failed: %v", err)
+	}
 
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -162,6 +165,10 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/sandboxes/"+sbID, nil)
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/volumes/"+volID, nil)
+	code, saveRes := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/state/save", nil)
+	if code != http.StatusOK || saveRes["status"] != "saved" {
+		t.Fatalf("state save failed: %d %v", code, saveRes)
+	}
 
 	// 3b. Multi-sandbox batch create, summary, batch exec, batch destroy
 	code, batchCreate := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/batch", map[string]any{

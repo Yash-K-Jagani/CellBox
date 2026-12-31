@@ -32,6 +32,7 @@ import (
 	"cellbox/internal/recorder"
 	"cellbox/internal/sandbox"
 	"cellbox/internal/snapshot"
+	"cellbox/internal/store"
 	"cellbox/internal/ui"
 	"cellbox/internal/vault"
 	"cellbox/internal/volume"
@@ -67,6 +68,7 @@ type Server struct {
 	rateMu          sync.Mutex
 	rateBuckets     map[string]*rateWindow
 	traceSeq        atomic.Uint64
+	stateStore      *store.Store
 }
 
 type rateWindow struct {
@@ -143,6 +145,60 @@ func (s *Server) SetRateLimit(requestsPerMin int) {
 	s.rateMu.Lock()
 	s.rateLimitRPM = requestsPerMin
 	s.rateMu.Unlock()
+}
+
+// EnablePersistence loads control-plane state from path and enables SaveState().
+func (s *Server) EnablePersistence(path string) error {
+	if path == "" {
+		return nil
+	}
+	st := store.New(path)
+	loaded, err := st.Load()
+	if err != nil {
+		return err
+	}
+	s.stateStore = st
+	if loaded.Policy != nil {
+		if eng, pErr := policy.NewEngine(*loaded.Policy); pErr == nil {
+			s.mgr.SetPolicy(eng)
+		}
+	}
+	for _, ev := range loaded.AuditEvents {
+		s.audit.Record(ev)
+	}
+	for _, v := range loaded.Volumes {
+		_, _ = s.volumes.Create(v.Name)
+	}
+	return nil
+}
+
+// SaveState persists current policy, volumes, and audit events to disk if configured.
+func (s *Server) SaveState() error {
+	if s.stateStore == nil {
+		return nil
+	}
+	var pol *policy.Policy
+	if eng := s.mgr.Policy(); eng != nil {
+		p := eng.Policy()
+		pol = &p
+	}
+	return s.stateStore.Save(store.State{
+		AuditEvents: s.audit.Recent(500),
+		Volumes:     s.volumes.List(),
+		Policy:      pol,
+	})
+}
+
+func (s *Server) handleSaveState(w http.ResponseWriter, r *http.Request) {
+	if s.stateStore == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "no_store_configured"})
+		return
+	}
+	if err := s.SaveState(); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }
 
 func (s *Server) allowRate(tenant string) bool {
@@ -222,6 +278,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/policy", s.handleGetPolicy)
 	s.mux.HandleFunc("PUT /v1/policy", s.handleSetPolicy)
 	s.mux.HandleFunc("GET /v1/stats", s.handleStats)
+	s.mux.HandleFunc("POST /v1/state/save", s.handleSaveState)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
