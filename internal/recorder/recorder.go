@@ -45,9 +45,12 @@ func (r *Recorder) Record(sandboxID string, f Frame) {
 	if f.Timestamp.IsZero() {
 		f.Timestamp = time.Now().UTC()
 	}
-	frames := append(r.sessions[sandboxID], f)
-	if len(frames) > maxFramesPerSandbox {
-		frames = frames[len(frames)-maxFramesPerSandbox:]
+	frames := r.sessions[sandboxID]
+	if len(frames) >= maxFramesPerSandbox {
+		copy(frames, frames[1:])
+		frames[len(frames)-1] = f
+	} else {
+		frames = append(frames, f)
 	}
 	r.sessions[sandboxID] = frames
 }

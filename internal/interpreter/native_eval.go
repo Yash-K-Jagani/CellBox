@@ -18,13 +18,49 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
 
+const maxNativeCacheEntries = 1024
+
+var (
+	nativeCache      sync.Map
+	nativeCacheCount atomic.Int64
+)
+
+func isPureNativeLang(lang string) bool {
+	switch lang {
+	case "math", "json", "csv", "ini", "crypto", "base64", "url", "yaml", "xml", "markdown", "html", "diff", "regex":
+		return true
+	}
+	return false
+}
+
 // evalNativeFast runs pure-Go in-process evaluators for lightweight utility languages,
 // avoiding subprocess/HTTP overhead (sub-50µs vs 5-15ms). Returns (res, true) if handled.
 func evalNativeFast(lang, code string) (*CodeResult, bool) {
+	pure := isPureNativeLang(lang) && len(code) <= 2048
+	var cacheKey string
+	if pure {
+		cacheKey = lang + "\x00" + code
+		if cached, ok := nativeCache.Load(cacheKey); ok {
+			cp := *cached.(*CodeResult)
+			return &cp, true
+		}
+	}
+	res, ok := evalNativeCompute(lang, code)
+	if ok && pure && nativeCacheCount.Load() < maxNativeCacheEntries {
+		if _, loaded := nativeCache.LoadOrStore(cacheKey, res); !loaded {
+			nativeCacheCount.Add(1)
+		}
+	}
+	return res, ok
+}
+
+func evalNativeCompute(lang, code string) (*CodeResult, bool) {
 	start := time.Now()
 	switch lang {
 	case "math":
