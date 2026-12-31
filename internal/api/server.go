@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cellbox/internal/audit"
@@ -62,6 +63,15 @@ type Server struct {
 	mcp             http.Handler
 	auth            *auth.KeyStore
 	mux             *http.ServeMux
+	rateLimitRPM    int
+	rateMu          sync.Mutex
+	rateBuckets     map[string]*rateWindow
+	traceSeq        atomic.Uint64
+}
+
+type rateWindow struct {
+	windowStart time.Time
+	count       int
 }
 
 // NewServer creates an HTTP API server wired to the CellBox subsystems.
@@ -87,6 +97,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		audit:           audit.NewLogger(500),
 		auth:            auth.NewKeyStore(),
 		mux:             http.NewServeMux(),
+		rateBuckets:     make(map[string]*rateWindow),
 	}
 	s.routes()
 	return s
@@ -128,7 +139,39 @@ type ctxKey string
 
 const ctxKeyAuth ctxKey = "cellbox_auth"
 
+func (s *Server) SetRateLimit(requestsPerMin int) {
+	s.rateMu.Lock()
+	s.rateLimitRPM = requestsPerMin
+	s.rateMu.Unlock()
+}
+
+func (s *Server) allowRate(tenant string) bool {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if s.rateLimitRPM <= 0 {
+		return true
+	}
+	now := time.Now()
+	rw, ok := s.rateBuckets[tenant]
+	if !ok || now.Sub(rw.windowStart) >= time.Minute {
+		s.rateBuckets[tenant] = &rateWindow{windowStart: now, count: 1}
+		return true
+	}
+	if rw.count >= s.rateLimitRPM {
+		return false
+	}
+	rw.count++
+	return true
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	traceID := r.Header.Get("X-CellBox-Trace-ID")
+	if traceID == "" {
+		traceID = fmt.Sprintf("cb-%d-%d", time.Now().UnixMilli(), s.traceSeq.Add(1))
+	}
+	w.Header().Set("X-CellBox-Trace-ID", traceID)
+
+	tenant := "default"
 	if s.auth.Enabled() && strings.HasPrefix(r.URL.Path, "/v1/") {
 		sk, err := s.auth.Authenticate(r.Header.Get("Authorization"))
 		if err != nil {
@@ -139,7 +182,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, err)
 			return
 		}
+		if sk.TenantID != "" {
+			tenant = sk.TenantID
+		}
 		r = r.WithContext(context.WithValue(r.Context(), ctxKeyAuth, sk))
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1/") && !s.allowRate(tenant) {
+		writeError(w, http.StatusTooManyRequests, errors.New("tenant rate limit exceeded"))
+		return
 	}
 	// Sticky reverse-proxy for sandboxes hosted on remote cluster workers.
 	if strings.HasPrefix(r.URL.Path, "/v1/sandboxes/") {

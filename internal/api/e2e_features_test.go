@@ -61,6 +61,17 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 		}
 	}
 
+	// 1b. Trace ID & Rate Limit middleware check
+	resp, err := cli.Get(ts.URL + "/v1/specs")
+	if err != nil {
+		t.Fatalf("GET /v1/specs failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.Header.Get("X-CellBox-Trace-ID") == "" {
+		t.Fatalf("expected X-CellBox-Trace-ID header")
+	}
+	srv.SetRateLimit(1000)
+
 	// 2. Persistent Volume lifecycle
 	code, vol := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/volumes", map[string]any{"name": "e2e-vol"})
 	if code != http.StatusCreated {
