@@ -188,6 +188,7 @@
           <button class="tab" onclick="setTab('notebook', this)">Notebook</button>
           <button class="tab" onclick="setTab('workflows', this)">Workflows</button>
           <button class="tab" onclick="setTab('collab', this)">Collab</button>
+          <button class="tab" onclick="setTab('api', this)">API</button>
         </div>
 
         <div id="tab-shell">
@@ -370,6 +371,19 @@
           <pre class="terminal" id="collab-out"></pre>
         </div>
 
+        <div id="tab-api" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <select id="api-method" style="width:100px;">
+              <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
+            </select>
+            <input id="api-path" class="mono" value="/v1/sandboxes/summary" />
+            <button onclick="runApiPlayground()">Send</button>
+          </div>
+          <textarea id="api-body" class="code" style="min-height:60px;" placeholder="Optional JSON body"></textarea>
+          <pre class="terminal" id="api-snippet" style="min-height:48px; margin-top:8px;"></pre>
+          <pre class="terminal" id="api-out" style="margin-top:8px;"></pre>
+        </div>
+
         <div id="tab-eval" style="display:none;">
           <div class="row" style="margin-bottom:8px;">
             <button onclick="runEvalSuite()">Run Eval Suite</button>
@@ -447,7 +461,7 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","eval","control","audit","replay","fleet","browser","preview","notebook","workflows","collab"].forEach(t => {
+      ["shell","tty","code","files","eval","control","audit","replay","fleet","browser","preview","notebook","workflows","collab","api"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
@@ -877,6 +891,16 @@
       const res = await api(`/v1/sandboxes/${activeId}/memory`);
       document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
     }
+    async function runApiPlayground() {
+      const method = document.getElementById("api-method").value;
+      const path = document.getElementById("api-path").value.trim();
+      const bodyTxt = document.getElementById("api-body").value.trim();
+      const opts = { method };
+      if (bodyTxt && method !== "GET") opts.body = bodyTxt;
+      document.getElementById("api-snippet").textContent = `curl -X ${method} "${location.origin}${path}"` + (opts.body ? ` -H "Content-Type: application/json" -d '${opts.body}'` : "");
+      const res = await api(path, opts);
+      document.getElementById("api-out").textContent = JSON.stringify(res, null, 2);
+    }
     }
     async function runNotebookCell(i) {
       if (!activeId) return toast("Select a sandbox first", true);
@@ -927,6 +951,16 @@
       if (!activeId) return;
       const res = await api(`/v1/sandboxes/${activeId}/memory`);
       document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function runApiPlayground() {
+      const method = document.getElementById("api-method").value;
+      const path = document.getElementById("api-path").value.trim();
+      const bodyTxt = document.getElementById("api-body").value.trim();
+      const opts = { method };
+      if (bodyTxt && method !== "GET") opts.body = bodyTxt;
+      document.getElementById("api-snippet").textContent = `curl -X ${method} "${location.origin}${path}"` + (opts.body ? ` -H "Content-Type: application/json" -d '${opts.body}'` : "");
+      const res = await api(path, opts);
+      document.getElementById("api-out").textContent = JSON.stringify(res, null, 2);
     }
     async function batchExecAll() {
       const shell = document.getElementById("fleet-cmd").value;
@@ -1014,6 +1048,16 @@
       const res = await api(`/v1/sandboxes/${activeId}/memory`);
       document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
     }
+    async function runApiPlayground() {
+      const method = document.getElementById("api-method").value;
+      const path = document.getElementById("api-path").value.trim();
+      const bodyTxt = document.getElementById("api-body").value.trim();
+      const opts = { method };
+      if (bodyTxt && method !== "GET") opts.body = bodyTxt;
+      document.getElementById("api-snippet").textContent = `curl -X ${method} "${location.origin}${path}"` + (opts.body ? ` -H "Content-Type: application/json" -d '${opts.body}'` : "");
+      const res = await api(path, opts);
+      document.getElementById("api-out").textContent = JSON.stringify(res, null, 2);
+    }
     }
     async function runNotebookCell(i) {
       if (!activeId) return toast("Select a sandbox first", true);
@@ -1064,6 +1108,16 @@
       if (!activeId) return;
       const res = await api(`/v1/sandboxes/${activeId}/memory`);
       document.getElementById("collab-out").textContent = JSON.stringify(res, null, 2);
+    }
+    async function runApiPlayground() {
+      const method = document.getElementById("api-method").value;
+      const path = document.getElementById("api-path").value.trim();
+      const bodyTxt = document.getElementById("api-body").value.trim();
+      const opts = { method };
+      if (bodyTxt && method !== "GET") opts.body = bodyTxt;
+      document.getElementById("api-snippet").textContent = `curl -X ${method} "${location.origin}${path}"` + (opts.body ? ` -H "Content-Type: application/json" -d '${opts.body}'` : "");
+      const res = await api(path, opts);
+      document.getElementById("api-out").textContent = JSON.stringify(res, null, 2);
     }
     loadSpecs().then(refreshAll);
     (function connectEventsWS() {
