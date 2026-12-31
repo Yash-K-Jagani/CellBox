@@ -426,6 +426,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/cluster/workers/{id}/heartbeat", s.handleWorkerHeartbeat)
 	s.mux.HandleFunc("POST /v1/cluster/evict", s.handleClusterEvict)
 	s.mux.HandleFunc("POST /v1/cluster/migrate", s.handleClusterMigrate)
+	s.mux.HandleFunc("POST /v1/cluster/drain", s.handleClusterDrain)
 	s.mux.HandleFunc("GET /v1/cluster/summary", s.handleClusterSummary)
 	s.mux.HandleFunc("GET /v1/cluster/autoscale", s.handleClusterAutoscale)
 	s.mux.HandleFunc("POST /v1/cluster/fanout", s.handleClusterFanout)
@@ -1030,6 +1031,21 @@ func (s *Server) handleClusterEvict(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleClusterAutoscale(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.cluster.EvaluateScale(2*time.Minute, 0.80, 0.25))
+}
+
+func (s *Server) handleClusterDrain(w http.ResponseWriter, r *http.Request) {
+	list := s.mgr.List()
+	ids := make([]string, 0, len(list))
+	for _, sb := range list {
+		ids = append(ids, sb.ID)
+	}
+	saved := s.SaveState() == nil && s.stateStore != nil
+	s.webhooks.Emit("cluster.draining", "", map[string]any{"active_sandboxes": ids})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "draining",
+		"active_sandboxes": ids,
+		"state_saved":      saved,
+	})
 }
 
 func (s *Server) handleClusterMigrate(w http.ResponseWriter, r *http.Request) {
