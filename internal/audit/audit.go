@@ -1,6 +1,9 @@
 package audit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -13,6 +16,8 @@ type Event struct {
 	Detail     string    `json:"detail,omitempty"`
 	Status     string    `json:"status"`
 	DurationMS int64     `json:"duration_ms,omitempty"`
+	PrevHash   string    `json:"prev_hash,omitempty"`
+	Hash       string    `json:"hash,omitempty"`
 }
 
 // Logger is a bounded, thread-safe in-memory ring buffer of recent audit events.
@@ -33,19 +38,46 @@ func NewLogger(maxEvents int) *Logger {
 	}
 }
 
-// Record appends an audit event.
+func computeEventHash(ev Event) string {
+	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%s",
+		ev.Timestamp.UTC().Format(time.RFC3339Nano),
+		ev.Action, ev.SandboxID, ev.Detail, ev.Status, ev.DurationMS, ev.PrevHash)
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+// Record appends an audit event and links its SHA-256 chain hash.
 func (l *Logger) Record(ev Event) {
 	if ev.Timestamp.IsZero() {
-		ev.Timestamp = time.Now()
+		ev.Timestamp = time.Now().UTC()
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(l.events) > 0 {
+		ev.PrevHash = l.events[len(l.events)-1].Hash
+	}
+	ev.Hash = computeEventHash(ev)
 	if len(l.events) >= l.max {
 		copy(l.events, l.events[1:])
 		l.events[len(l.events)-1] = ev
 		return
 	}
 	l.events = append(l.events, ev)
+}
+
+// VerifyChain checks that every retained audit event's SHA-256 link and hash match.
+func (l *Logger) VerifyChain() (bool, int) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	for i, ev := range l.events {
+		if i > 0 && ev.PrevHash != l.events[i-1].Hash {
+			return false, len(l.events)
+		}
+		if ev.Hash != computeEventHash(ev) {
+			return false, len(l.events)
+		}
+	}
+	return true, len(l.events)
 }
 
 // Recent returns the most recent n events (newest first).

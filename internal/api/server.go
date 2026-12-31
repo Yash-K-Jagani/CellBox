@@ -343,6 +343,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/events/ws", s.handleEventsWS)
 	s.mux.HandleFunc("POST /v1/state/save", s.handleSaveState)
 	s.mux.HandleFunc("GET /v1/audit", s.handleAudit)
+	s.mux.HandleFunc("GET /v1/audit/verify", s.handleAuditVerify)
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/summary", s.handleSandboxesSummary)
@@ -569,6 +570,11 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"events": s.audit.Recent(100),
 	})
+}
+
+func (s *Server) handleAuditVerify(w http.ResponseWriter, r *http.Request) {
+	valid, count := s.audit.VerifyChain()
+	writeJSON(w, http.StatusOK, map[string]any{"valid": valid, "events_checked": count})
 }
 
 func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {

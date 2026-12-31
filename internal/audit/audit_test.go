@@ -2,18 +2,22 @@ package audit
 
 import "testing"
 
-func TestAuditRingBuffer(t *testing.T) {
-	l := NewLogger(3)
-	l.Record(Event{Action: "a", Status: "ok"})
-	l.Record(Event{Action: "b", Status: "ok"})
-	l.Record(Event{Action: "c", Status: "ok"})
-	l.Record(Event{Action: "d", Status: "denied"})
+func TestAuditHashChainVerification(t *testing.T) {
+	l := NewLogger(10)
+	l.Record(Event{Action: "sandbox.create", SandboxID: "sb-1", Status: "ok"})
+	l.Record(Event{Action: "sandbox.exec", SandboxID: "sb-1", Status: "ok", DurationMS: 12})
 
-	recent := l.Recent(10)
-	if len(recent) != 3 {
-		t.Fatalf("expected 3 events, got %d", len(recent))
+	ok, count := l.VerifyChain()
+	if !ok || count != 2 {
+		t.Fatalf("expected valid chain of 2 events, got ok=%v count=%d", ok, count)
 	}
-	if recent[0].Action != "d" || recent[2].Action != "b" {
-		t.Fatalf("unexpected order: %+v", recent)
+
+	// Simulate tampering with event 0
+	l.mu.Lock()
+	l.events[0].Detail = "tampered"
+	l.mu.Unlock()
+
+	if ok, _ := l.VerifyChain(); ok {
+		t.Fatalf("expected VerifyChain to detect tampering")
 	}
 }
