@@ -28,6 +28,9 @@ type Config struct {
 	RootfsPath     string
 	StateDir       string
 	GuestURL       string // Optional cellbox-guest HTTP endpoint (e.g. http://127.0.0.1:19900)
+	JailerBin      string // Optional Firecracker jailer binary path
+	JailerUID      int
+	JailerGID      int
 }
 
 // VMConfig represents the JSON configuration passed to `firecracker --config-file`.
@@ -304,4 +307,27 @@ func (d *Driver) Destroy(ctx context.Context, sb *sandbox.Sandbox) error {
 		_, _ = vm.cmd.Process.Wait()
 	}
 	return os.RemoveAll(vm.dir)
+}
+
+// BuildJailerArgs constructs Firecracker jailer isolation arguments for production Linux KVM sandboxes.
+func (d *Driver) BuildJailerArgs(sbID string) []string {
+	uid := d.cfg.JailerUID
+	if uid <= 0 {
+		uid = 1000
+	}
+	gid := d.cfg.JailerGID
+	if gid <= 0 {
+		gid = 1000
+	}
+	fcBin := d.cfg.FirecrackerBin
+	if fcBin == "" {
+		fcBin = "/usr/local/bin/firecracker"
+	}
+	return []string{
+		"--id", sbID,
+		"--exec-file", fcBin,
+		"--uid", fmt.Sprintf("%d", uid),
+		"--gid", fmt.Sprintf("%d", gid),
+		"--chroot-base-dir", d.cfg.StateDir,
+	}
 }

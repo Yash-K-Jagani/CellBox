@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strings"
 	"testing"
 
 	"cellbox/internal/sandbox"
@@ -68,5 +69,11 @@ func TestFirecrackerGuestAgentClient(t *testing.T) {
 	b, err := drv.ReadFile(ctx, sb, "/workspace/a.txt")
 	if err != nil || string(b) != "hi" {
 		t.Fatalf("guest ReadFile failed: %q err=%v", string(b), err)
+	}
+
+	jArgs := drv.BuildJailerArgs("fc-jail-1")
+	joined := strings.Join(jArgs, " ")
+	if !strings.Contains(joined, "--id fc-jail-1") || !strings.Contains(joined, "--uid 1000") {
+		t.Fatalf("unexpected jailer args: %v", jArgs)
 	}
 }
