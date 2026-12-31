@@ -35,4 +35,17 @@ func TestLocalDriverLifecycle(t *testing.T) {
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("Exec failed: %+v err=%v", res, err)
 	}
+
+	sb2, err := mgr.Create(ctx, sandbox.SandboxConfig{})
+	if err != nil {
+		t.Fatalf("Create sb2 failed: %v", err)
+	}
+	defer func() { _ = mgr.Destroy(ctx, sb2.ID) }()
+	if err := drv.CloneWorkspace(sb.ID, sb2.ID); err != nil {
+		t.Fatalf("CloneWorkspace failed: %v", err)
+	}
+	cloned, err := mgr.ReadFile(ctx, sb2.ID, "/workspace/hello.txt")
+	if err != nil || string(cloned) != "local-ok" {
+		t.Fatalf("cloned file mismatch: %q err=%v", string(cloned), err)
+	}
 }

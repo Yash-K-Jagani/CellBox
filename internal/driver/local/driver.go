@@ -380,3 +380,39 @@ func (d *Driver) Stats(ctx context.Context, sb *sandbox.Sandbox) (*sandbox.Sandb
 		MemoryBytes: totalBytes,
 	}, nil
 }
+
+// CloneWorkspace performs zero-copy hardlink cloning (with copy fallback) from srcID to dstID.
+func (d *Driver) CloneWorkspace(srcID, dstID string) error {
+	d.mu.RLock()
+	srcDir := d.dirs[srcID]
+	dstDir := d.dirs[dstID]
+	d.mu.RUnlock()
+	if srcDir == "" {
+		return fmt.Errorf("%w: %s", sandbox.ErrSandboxNotFound, srcID)
+	}
+	if dstDir == "" {
+		return fmt.Errorf("%w: %s", sandbox.ErrSandboxNotFound, dstID)
+	}
+	return filepath.Walk(srcDir, func(p string, info os.FileInfo, err error) error {
+		if err != nil || p == srcDir {
+			return err
+		}
+		rel, _ := filepath.Rel(srcDir, p)
+		dstPath := filepath.Join(dstDir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(dstPath, 0o755)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		_ = os.MkdirAll(filepath.Dir(dstPath), 0o755)
+		if err := os.Link(p, dstPath); err == nil {
+			return nil
+		}
+		data, rErr := os.ReadFile(p)
+		if rErr != nil {
+			return rErr
+		}
+		return os.WriteFile(dstPath, data, info.Mode())
+	})
+}
