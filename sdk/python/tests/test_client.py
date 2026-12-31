@@ -5,7 +5,13 @@ import unittest
 from unittest.mock import patch
 
 from cellbox import AsyncCellBoxClient, CellBoxClient, CellBoxError
-from cellbox.integrations import CellBoxADKToolset, CellBoxLangChainTools, CellBoxToolkit
+from cellbox.integrations import (
+    CellBoxADKToolset,
+    CellBoxAutoGenToolkit,
+    CellBoxCrewAITools,
+    CellBoxLangChainTools,
+    CellBoxToolkit,
+)
 
 
 class _FakeResp(io.BytesIO):
@@ -114,6 +120,26 @@ class TestCellBoxPythonSDK(unittest.TestCase):
 
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
             asyncio.run(run())
+
+    def test_crewai_and_autogen_integrations(self):
+        class DummySB:
+            def exec(self, shell=None):
+                return {"exit_code": 0, "stdout": f"sh:{shell}"}
+            def kernel_exec(self, lang, code):
+                return {"stdout": f"{lang}:{code}"}
+            def read_file(self, path):
+                return f"read:{path}"
+            def write_file(self, path, content):
+                return {"status": "ok"}
+
+        sb = DummySB()
+        crew_tools = CellBoxCrewAITools(sb).as_crewai_tools()
+        self.assertEqual(len(crew_tools), 4)
+        self.assertEqual(json.loads(crew_tools[0].run(command="ls"))["stdout"], "sh:ls")
+
+        ag_funcs = CellBoxAutoGenToolkit(sb).as_autogen_functions()
+        self.assertEqual(len(ag_funcs), 4)
+        self.assertEqual(ag_funcs["cellbox_run_code"]("python", "1+1")["stdout"], "python:1+1")
 
 
 if __name__ == "__main__":
