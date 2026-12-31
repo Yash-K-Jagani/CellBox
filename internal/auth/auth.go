@@ -40,6 +40,7 @@ type KeyStore struct {
 	keysByHash  map[string]ScopedKey
 	keysByID    map[string]ScopedKey
 	legacyToken string
+	jwtSecret   string
 }
 
 // NewKeyStore creates a KeyStore.
@@ -57,11 +58,18 @@ func (ks *KeyStore) SetLegacyAdminToken(token string) {
 	ks.mu.Unlock()
 }
 
-// Enabled returns true if either a legacy token or at least one scoped key is configured.
+// SetJWTSecret configures an HS256 JWT signing secret for SSO/OIDC bearer tokens.
+func (ks *KeyStore) SetJWTSecret(secret string) {
+	ks.mu.Lock()
+	ks.jwtSecret = secret
+	ks.mu.Unlock()
+}
+
+// Enabled returns true if a legacy token, JWT secret, or at least one scoped key is configured.
 func (ks *KeyStore) Enabled() bool {
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
-	return ks.legacyToken != "" || len(ks.keysByHash) > 0
+	return ks.legacyToken != "" || ks.jwtSecret != "" || len(ks.keysByHash) > 0
 }
 
 // CreateKey issues a new scoped API key and returns (metadata, rawToken).
@@ -139,8 +147,14 @@ func (ks *KeyStore) Authenticate(authHeader string) (ScopedKey, error) {
 	h := hashToken(token)
 	ks.mu.RLock()
 	sk, ok := ks.keysByHash[h]
+	jwtSec := ks.jwtSecret
 	ks.mu.RUnlock()
 	if !ok {
+		if jwtSec != "" {
+			if jwtSK, jErr := VerifyHS256JWT(token, jwtSec); jErr == nil {
+				return jwtSK, nil
+			}
+		}
 		return ScopedKey{}, ErrUnauthorized
 	}
 	return sk, nil
