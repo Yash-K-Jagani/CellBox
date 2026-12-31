@@ -29,4 +29,19 @@ func TestVaultLifecycleAndScrubbing(t *testing.T) {
 	if _, err := v.Get("OPENAI_KEY"); err != ErrSecretNotFound {
 		t.Fatalf("expected ErrSecretNotFound, got %v", err)
 	}
+
+	v.EnableEncryption("master-passphrase")
+	_ = v.Set("DB_PASS", "s3cr3t!", nil)
+	blob, err := v.ExportEncrypted()
+	if err != nil || len(blob) == 0 {
+		t.Fatalf("ExportEncrypted failed: %v", err)
+	}
+	v2 := NewStore()
+	v2.EnableEncryption("master-passphrase")
+	if err := v2.ImportEncrypted(blob); err != nil {
+		t.Fatalf("ImportEncrypted failed: %v", err)
+	}
+	if got, err := v2.Get("DB_PASS"); err != nil || got != "s3cr3t!" {
+		t.Fatalf("decrypted secret mismatch: %q err=%v", got, err)
+	}
 }

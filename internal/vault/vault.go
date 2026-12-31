@@ -1,7 +1,13 @@
 package vault
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +32,92 @@ type entry struct {
 type Store struct {
 	mu      sync.RWMutex
 	secrets map[string]entry
+	key     []byte // optional 32-byte AES-256 key
+}
+
+// EnableEncryption configures AES-256-GCM key derivation from passphrase.
+func (s *Store) EnableEncryption(passphrase string) {
+	sum := sha256.Sum256([]byte(passphrase))
+	s.mu.Lock()
+	s.key = sum[:]
+	s.mu.Unlock()
+}
+
+// ExportEncrypted serializes and encrypts all stored secrets using AES-256-GCM.
+func (s *Store) ExportEncrypted() ([]byte, error) {
+	s.mu.RLock()
+	key := s.key
+	snap := make(map[string]struct {
+		Meta  SecretMeta `json:"meta"`
+		Value string     `json:"value"`
+	}, len(s.secrets))
+	for k, e := range s.secrets {
+		snap[k] = struct {
+			Meta  SecretMeta `json:"meta"`
+			Value string     `json:"value"`
+		}{Meta: e.meta, Value: e.value}
+	}
+	s.mu.RUnlock()
+
+	if len(key) != 32 {
+		return nil, errors.New("vault encryption key not enabled")
+	}
+	plain, err := json.Marshal(snap)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	return gcm.Seal(nonce, nonce, plain, nil), nil
+}
+
+// ImportEncrypted decrypts and loads secrets exported via ExportEncrypted.
+func (s *Store) ImportEncrypted(blob []byte) error {
+	s.mu.RLock()
+	key := s.key
+	s.mu.RUnlock()
+	if len(key) != 32 {
+		return errors.New("vault encryption key not enabled")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	ns := gcm.NonceSize()
+	if len(blob) < ns {
+		return errors.New("ciphertext too short")
+	}
+	plain, err := gcm.Open(nil, blob[:ns], blob[ns:], nil)
+	if err != nil {
+		return err
+	}
+	var snap map[string]struct {
+		Meta  SecretMeta `json:"meta"`
+		Value string     `json:"value"`
+	}
+	if err := json.Unmarshal(plain, &snap); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	for k, item := range snap {
+		s.secrets[k] = entry{meta: item.Meta, value: item.Value}
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 // NewStore creates an in-memory Secret Vault.
