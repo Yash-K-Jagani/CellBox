@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import urllib.error
 import urllib.parse
@@ -195,6 +196,9 @@ class CellBoxClient:
     def get_recording(self, sandbox_id: str) -> dict[str, Any]:
         return self._request("GET", f"/v1/sandboxes/{sandbox_id}/recording")
 
+    def run_workflow(self, name: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        return self._request("POST", "/v1/workflows", {"name": name, "steps": steps})
+
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
         if self.api_key:
@@ -224,3 +228,67 @@ class CellBoxClient:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if line.startswith("data: "):
                     yield json.loads(line[6:])
+
+
+class AsyncSandboxSession:
+    """Async context-managed handle wrapping SandboxSession."""
+
+    def __init__(self, sync_session: SandboxSession) -> None:
+        self._sb = sync_session
+        self.id = sync_session.id
+
+    async def __aenter__(self) -> AsyncSandboxSession:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.destroy()
+
+    async def exec(self, shell: str | None = None, cmd: list[str] | None = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sb.exec, shell=shell, cmd=cmd)
+
+    async def kernel_exec(self, language: str, code: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sb.kernel_exec, language, code)
+
+    async def write_file(self, path: str, content: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sb.write_file, path, content)
+
+    async def read_file(self, path: str) -> str:
+        return await asyncio.to_thread(self._sb.read_file, path)
+
+    async def destroy(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sb.destroy)
+
+
+class AsyncCellBoxClient:
+    """Zero-dependency asyncio client for CellBox."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8080", api_key: str | None = None, timeout: float = 60.0) -> None:
+        self._sync = CellBoxClient(base_url=base_url, api_key=api_key, timeout=timeout)
+
+    def sandbox(self, **kwargs: Any) -> _AsyncSandboxCM:
+        return _AsyncSandboxCM(self._sync, kwargs)
+
+    async def run_code(self, language: str, code: str, sandbox_id: str | None = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.run_code, language, code, sandbox_id)
+
+    async def run_workflow(self, name: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.run_workflow, name, steps)
+
+    async def sandboxes_summary(self) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.sandboxes_summary)
+
+
+class _AsyncSandboxCM:
+    def __init__(self, sync_client: CellBoxClient, kwargs: dict[str, Any]) -> None:
+        self._sync = sync_client
+        self._kwargs = kwargs
+        self._sess: AsyncSandboxSession | None = None
+
+    async def __aenter__(self) -> AsyncSandboxSession:
+        sb = await asyncio.to_thread(self._sync.sandbox, **self._kwargs)
+        self._sess = AsyncSandboxSession(sb)
+        return self._sess
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._sess is not None:
+            await self._sess.destroy()

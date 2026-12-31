@@ -66,6 +66,26 @@ export class SandboxSession {
     });
   }
 
+  async execStream(shell: string, onEvent: (ev: { stream: string; data: string }) => void, timeoutSec?: number): Promise<void> {
+    const res = await this.client.rawFetch("POST", `/v1/sandboxes/${this.id}/exec/stream`, { shell, timeout_sec: timeoutSec });
+    if (!res.body) return;
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("data: ")) {
+          onEvent(JSON.parse(line.slice(6)));
+        }
+      }
+    }
+  }
+
   kernelExec(language: "python" | "javascript", code: string, timeoutSec?: number): Promise<KernelResult> {
     return this.client.request("POST", `/v1/sandboxes/${this.id}/kernel/exec`, {
       language,
@@ -153,6 +173,10 @@ export class CellBoxClient {
     return this.request("POST", "/v1/eval", suite);
   }
 
+  runWorkflow(name: string, steps: Array<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    return this.request("POST", "/v1/workflows", { name, steps });
+  }
+
   destroySandbox(id: string): Promise<{ status: string }> {
     return this.request("DELETE", `/v1/sandboxes/${id}`);
   }
@@ -205,19 +229,23 @@ export class CellBoxClient {
     return this.request("DELETE", `/v1/auth/keys/${keyId}`);
   }
 
-  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async rawFetch(method: string, path: string, body?: unknown): Promise<Response> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.apiKey) headers["Authorization"] = `Bearer ${this.apiKey}`;
-
     const res = await fetch(this.baseUrl + path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
     if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
       throw new CellBoxError(res.status, data.error || res.statusText);
     }
-    return data;
+    return res;
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.rawFetch(method, path, body);
+    return (await res.json().catch(() => ({}))) as T;
   }
 }

@@ -1,9 +1,10 @@
+import asyncio
 import io
 import json
 import unittest
 from unittest.mock import patch
 
-from cellbox import CellBoxClient, CellBoxError
+from cellbox import AsyncCellBoxClient, CellBoxClient, CellBoxError
 from cellbox.integrations import CellBoxADKToolset, CellBoxLangChainTools, CellBoxToolkit
 
 
@@ -92,6 +93,27 @@ class TestCellBoxPythonSDK(unittest.TestCase):
             self.assertEqual(client.sandboxes_summary()["total"], 2)
             res = client.batch_exec_sandboxes("pwd", all_sandboxes=True)
             self.assertEqual(res["results"][0]["exit_code"], 0)
+
+    def test_async_client_and_workflow(self):
+        def fake_urlopen(req, timeout=60.0):
+            if req.full_url.endswith("/v1/workflows"):
+                return _FakeResp(json.dumps({"name": "wf", "succeeded": 1}).encode())
+            if req.full_url.endswith("/v1/sandboxes"):
+                return _FakeResp(json.dumps({"id": "cb-async", "status": "running"}).encode())
+            if req.full_url.endswith("/exec"):
+                return _FakeResp(json.dumps({"exit_code": 0, "stdout": "ok"}).encode())
+            return _FakeResp(b"{}")
+
+        async def run():
+            ac = AsyncCellBoxClient("http://127.0.0.1:8080")
+            wf = await ac.run_workflow("wf", [{"id": "s1", "shell": "echo ok"}])
+            self.assertEqual(wf["succeeded"], 1)
+            async with ac.sandbox(spec="coding") as sb:
+                ex = await sb.exec("echo ok")
+                self.assertEqual(ex["stdout"], "ok")
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            asyncio.run(run())
 
 
 if __name__ == "__main__":
