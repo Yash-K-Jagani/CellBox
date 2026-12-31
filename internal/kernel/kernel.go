@@ -107,7 +107,7 @@ func (m *Manager) Exec(ctx context.Context, req ExecRequest) (*ExecResult, error
 		Error  string `json:"error"`
 	}
 
-	if m.sbMgr.Driver().Name() == "local" {
+	if m.isHostDriver() {
 		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/exec", port), bytes.NewReader(payload))
@@ -185,7 +185,7 @@ func (m *Manager) ensureStarted(ctx context.Context, sbID, lang string, defaultP
 		return 0, fmt.Errorf("write kernel script: %w", err)
 	}
 
-	if m.sbMgr.Driver().Name() == "local" {
+	if m.isHostDriver() {
 		var err error
 		port, err = freePort()
 		if err != nil {
@@ -252,6 +252,11 @@ exit 1`, launchCmd, port)
 	m.ports[key] = port
 	m.mu.Unlock()
 	return port, nil
+}
+
+func (m *Manager) isHostDriver() bool {
+	name := m.sbMgr.Driver().Name()
+	return name == "local" || name == "osbox"
 }
 
 // StopSandbox kills any local kernel processes associated with sandboxID.
