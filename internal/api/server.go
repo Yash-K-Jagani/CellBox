@@ -376,6 +376,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/browser", s.handleBrowserAction)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/desktop", s.handleDesktopAction)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/test", s.handleSandboxTest)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/locks", s.handleAcquireLock)
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}/locks", s.handleReleaseLock)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/memory", s.handleGetMemory)
@@ -2018,6 +2019,65 @@ func (s *Server) handleDesktopAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSandboxTest(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Framework string `json:"framework"` // go, pytest, npm, cargo, auto
+		Target    string `json:"target"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	fw := strings.ToLower(strings.TrimSpace(req.Framework))
+	if fw == "" || fw == "auto" {
+		entries, _ := s.mgr.ListDir(r.Context(), id, sandbox.DefaultWorkspaceDir)
+		for _, e := range entries {
+			switch e.Name {
+			case "go.mod":
+				fw = "go"
+			case "package.json":
+				fw = "npm"
+			case "Cargo.toml":
+				fw = "cargo"
+			case "pytest.ini", "pyproject.toml":
+				fw = "pytest"
+			}
+		}
+	}
+	var cmd []string
+	switch fw {
+	case "go":
+		target := req.Target
+		if target == "" {
+			target = "./..."
+		}
+		cmd = []string{"go", "test", target}
+	case "npm", "node", "jest", "vitest":
+		cmd = []string{"npm", "test"}
+	case "cargo", "rust":
+		cmd = []string{"cargo", "test"}
+	default:
+		fw = "pytest"
+		cmd = []string{"pytest"}
+		if req.Target != "" {
+			cmd = append(cmd, req.Target)
+		}
+	}
+	res, err := s.mgr.Exec(r.Context(), id, sandbox.ExecRequest{Cmd: cmd, WorkDir: sandbox.DefaultWorkspaceDir})
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"framework":   fw,
+		"passed":      res.ExitCode == 0,
+		"exit_code":   res.ExitCode,
+		"stdout":      s.vault.Scrub(res.Stdout),
+		"stderr":      s.vault.Scrub(res.Stderr),
+		"duration_ms": res.Duration.Milliseconds(),
+	})
 }
 
 func (s *Server) handleAcquireLock(w http.ResponseWriter, r *http.Request) {
