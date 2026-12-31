@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var ErrCacheMiss = errors.New("package cache miss")
@@ -81,4 +82,30 @@ func (s *Store) Stats() Stats {
 		Hits:    s.hits.Load(),
 		Misses:  s.misses.Load(),
 	}
+}
+
+// GC removes cached package artifacts older than maxAge and returns the number removed.
+func (s *Store) GC(maxAge time.Duration) int {
+	if maxAge <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			if os.Remove(filepath.Join(s.dir, e.Name())) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
 }

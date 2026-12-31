@@ -3,6 +3,7 @@ package pkgcache
 import (
 	"bytes"
 	"testing"
+	"time"
 )
 
 func TestPackageCachePutGetStats(t *testing.T) {
@@ -21,5 +22,11 @@ func TestPackageCachePutGetStats(t *testing.T) {
 	stats := st.Stats()
 	if stats.Entries != 1 || stats.Hits != 1 || stats.Misses != 1 {
 		t.Fatalf("unexpected stats: %+v", stats)
+	}
+	if removed := st.GC(time.Hour); removed != 0 {
+		t.Fatalf("expected 0 removed for 1h GC, got %d", removed)
+	}
+	if removed := st.GC(time.Nanosecond); removed != 1 {
+		t.Fatalf("expected 1 removed for 1ns GC, got %d", removed)
 	}
 }

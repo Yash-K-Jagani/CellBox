@@ -212,6 +212,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/secrets", s.handleListSecrets)
 	s.mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleDeleteSecret)
 	s.mux.HandleFunc("GET /v1/pkgcache/stats", s.handlePkgCacheStats)
+	s.mux.HandleFunc("POST /v1/pkgcache/gc", s.handlePkgCacheGC)
+	s.mux.HandleFunc("POST /v1/snapshots/gc", s.handleSnapshotsGC)
 	s.mux.HandleFunc("PUT /v1/pkgcache/{ecosystem}/{key}", s.handlePkgCachePut)
 	s.mux.HandleFunc("GET /v1/pkgcache/{ecosystem}/{key}", s.handlePkgCacheGet)
 	s.mux.HandleFunc("POST /v1/webhooks", s.handleCreateWebhook)
@@ -1664,6 +1666,34 @@ func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePkgCacheStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.pkgcache.Stats())
+}
+
+func (s *Server) handlePkgCacheGC(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MaxAgeSec int `json:"max_age_sec"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	if req.MaxAgeSec <= 0 {
+		req.MaxAgeSec = 86400
+	}
+	removed := s.pkgcache.GC(time.Duration(req.MaxAgeSec) * time.Second)
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
+}
+
+func (s *Server) handleSnapshotsGC(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MaxAgeSec int `json:"max_age_sec"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	if req.MaxAgeSec <= 0 {
+		req.MaxAgeSec = 86400
+	}
+	removed := s.snaps.GC(time.Duration(req.MaxAgeSec) * time.Second)
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
 func (s *Server) handlePkgCachePut(w http.ResponseWriter, r *http.Request) {

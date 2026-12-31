@@ -274,6 +274,29 @@ func (m *Manager) Delete(snapshotID string) error {
 	return nil
 }
 
+// GC removes snapshots older than maxAge and returns the number removed.
+func (m *Manager) GC(maxAge time.Duration) int {
+	if maxAge <= 0 {
+		return 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	m.mu.Lock()
+	var paths []string
+	for id, e := range m.snaps {
+		if e.meta.CreatedAt.Before(cutoff) {
+			delete(m.snaps, id)
+			if e.path != "" {
+				paths = append(paths, e.path)
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, p := range paths {
+		_ = os.Remove(p)
+	}
+	return len(paths)
+}
+
 func newSnapshotID() string {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
