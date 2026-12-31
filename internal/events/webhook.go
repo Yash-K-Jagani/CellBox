@@ -156,21 +156,30 @@ func (b *Bus) Emit(eventType, sandboxID string, data any) {
 }
 
 func (b *Bus) deliver(sub Subscription, body []byte) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.URL, bytes.NewReader(body))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if sub.Secret != "" {
-		mac := hmac.New(sha256.New, []byte(sub.Secret))
-		_, _ = mac.Write(body)
-		req.Header.Set("X-CellBox-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	}
-	resp, err := b.client.Do(req)
-	if err == nil {
-		_ = resp.Body.Close()
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt*100) * time.Millisecond)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.URL, bytes.NewReader(body))
+		if err != nil {
+			cancel()
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if sub.Secret != "" {
+			mac := hmac.New(sha256.New, []byte(sub.Secret))
+			_, _ = mac.Write(body)
+			req.Header.Set("X-CellBox-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		}
+		resp, err := b.client.Do(req)
+		cancel()
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode < 500 {
+				return
+			}
+		}
 	}
 }
 

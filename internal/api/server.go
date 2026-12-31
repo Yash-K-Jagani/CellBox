@@ -31,6 +31,7 @@ import (
 	"cellbox/internal/proxy"
 	"cellbox/internal/recorder"
 	"cellbox/internal/sandbox"
+	"cellbox/internal/schedule"
 	"cellbox/internal/snapshot"
 	"cellbox/internal/store"
 	"cellbox/internal/ui"
@@ -54,6 +55,7 @@ type Server struct {
 	kernel    *kernel.Manager
 	eval      *eval.Runner
 	workflows *workflow.Runner
+	schedules *schedule.Manager
 	cluster         *cluster.Registry
 	router          *cluster.Router
 	clusterSchedule bool
@@ -92,6 +94,7 @@ func NewServer(mgr *sandbox.Manager, p *pool.Pool, runner *interpreter.Runner, s
 		kernel:          kernel.NewManager(mgr),
 		eval:            eval.NewRunner(mgr),
 		workflows:       workflow.NewRunner(mgr, runner),
+		schedules:       schedule.NewManager(mgr, runner),
 		cluster:         cluster.NewRegistry(),
 		router:          cluster.NewRouter(),
 		webhooks:        events.NewBus(),
@@ -349,6 +352,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/code/run", s.handleRunCode)
 	s.mux.HandleFunc("POST /v1/eval", s.handleEval)
 	s.mux.HandleFunc("POST /v1/workflows", s.handleRunWorkflow)
+	s.mux.HandleFunc("POST /v1/schedules", s.handleCreateSchedule)
+	s.mux.HandleFunc("GET /v1/schedules", s.handleListSchedules)
+	s.mux.HandleFunc("POST /v1/schedules/{id}/trigger", s.handleTriggerSchedule)
+	s.mux.HandleFunc("DELETE /v1/schedules/{id}", s.handleDeleteSchedule)
 	s.mux.HandleFunc("POST /v1/templates", s.handleSaveTemplate)
 	s.mux.HandleFunc("GET /v1/templates", s.handleListTemplates)
 	s.mux.HandleFunc("POST /v1/volumes", s.handleCreateVolume)
@@ -1825,6 +1832,42 @@ func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rep)
 }
 
+func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
+	var job schedule.Job
+	if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	created, err := s.schedules.Create(job)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": s.schedules.List()})
+}
+
+func (s *Server) handleTriggerSchedule(w http.ResponseWriter, r *http.Request) {
+	job, err := s.schedules.Trigger(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.schedules.Delete(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
+}
+
 func (s *Server) handlePkgCacheStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.pkgcache.Stats())
 }
@@ -1891,7 +1934,7 @@ func (s *Server) handlePkgCacheGet(w http.ResponseWriter, r *http.Request) {
 
 func writeMappedError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound), errors.Is(err, snapshot.ErrTemplateNotFound), errors.Is(err, volume.ErrVolumeNotFound), errors.Is(err, vault.ErrSecretNotFound):
+	case errors.Is(err, sandbox.ErrSandboxNotFound), errors.Is(err, snapshot.ErrSnapshotNotFound), errors.Is(err, snapshot.ErrTemplateNotFound), errors.Is(err, volume.ErrVolumeNotFound), errors.Is(err, vault.ErrSecretNotFound), errors.Is(err, schedule.ErrJobNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, volume.ErrVolumeExists):
 		writeError(w, http.StatusConflict, err)
