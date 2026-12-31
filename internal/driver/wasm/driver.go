@@ -71,14 +71,15 @@ func ValidateModule(data []byte) (uint32, error) {
 	return ver, nil
 }
 
-// ModuleInfo summarizes parsed WebAssembly binary sections.
+// ModuleInfo summarizes parsed WebAssembly binary sections and exports.
 type ModuleInfo struct {
 	Version  uint32   `json:"version"`
 	Bytes    int      `json:"bytes"`
 	Sections []string `json:"sections"`
+	Exports  []string `json:"exports,omitempty"`
 }
 
-// InspectModule parses all top-level WebAssembly binary sections in-process.
+// InspectModule parses all top-level WebAssembly binary sections and exported symbols in-process.
 func InspectModule(data []byte) (ModuleInfo, error) {
 	ver, err := ValidateModule(data)
 	if err != nil {
@@ -98,14 +99,46 @@ func InspectModule(data []byte) (ModuleInfo, error) {
 		if n <= 0 || pos+n+int(secLen) > len(data) {
 			return info, fmt.Errorf("malformed wasm section %d at offset %d", secID, pos)
 		}
+		secStart := pos + n
+		secEnd := secStart + int(secLen)
 		name := sectionNames[secID]
 		if name == "" {
 			name = fmt.Sprintf("unknown(%d)", secID)
 		}
 		info.Sections = append(info.Sections, name)
-		pos += n + int(secLen)
+		if secID == 7 {
+			info.Exports = parseExportNames(data[secStart:secEnd])
+		}
+		pos = secEnd
 	}
 	return info, nil
+}
+
+func parseExportNames(sec []byte) []string {
+	count, pos := binary.Uvarint(sec)
+	if pos <= 0 {
+		return nil
+	}
+	var names []string
+	for i := uint64(0); i < count && pos < len(sec); i++ {
+		nameLen, n := binary.Uvarint(sec[pos:])
+		if n <= 0 || pos+n+int(nameLen) > len(sec) {
+			break
+		}
+		sym := string(sec[pos+n : pos+n+int(nameLen)])
+		pos += n + int(nameLen)
+		if pos >= len(sec) {
+			break
+		}
+		pos++ // export kind byte
+		_, idxN := binary.Uvarint(sec[pos:])
+		if idxN <= 0 {
+			break
+		}
+		pos += idxN
+		names = append(names, sym)
+	}
+	return names
 }
 
 func (d *Driver) buildWasmArgs(sb *sandbox.Sandbox, moduleHostPath string, moduleArgs []string, env map[string]string) []string {
