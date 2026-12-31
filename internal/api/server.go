@@ -378,6 +378,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/volumes", s.handleCreateVolume)
 	s.mux.HandleFunc("GET /v1/volumes", s.handleListVolumes)
 	s.mux.HandleFunc("POST /v1/volumes/{id}/sync", s.handleSyncVolume)
+	s.mux.HandleFunc("POST /v1/volumes/{id}/snapshots", s.handleCreateVolumeSnapshot)
+	s.mux.HandleFunc("GET /v1/volumes/{id}/snapshots", s.handleListVolumeSnapshots)
+	s.mux.HandleFunc("POST /v1/volumes/{id}/restore", s.handleRestoreVolumeSnapshot)
 	s.mux.HandleFunc("DELETE /v1/volumes/{id}", s.handleDeleteVolume)
 	s.mux.HandleFunc("POST /v1/secrets", s.handleSetSecret)
 	s.mux.HandleFunc("GET /v1/secrets", s.handleListSecrets)
@@ -2117,6 +2120,42 @@ func (s *Server) handleSyncVolume(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusBadRequest, errors.New("direction must be push or pull"))
 	}
+}
+
+func (s *Server) handleCreateVolumeSnapshot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Label string `json:"label"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	snap, err := s.volumes.CreateSnapshot(id, req.Label)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, snap)
+}
+
+func (s *Server) handleListVolumeSnapshots(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": s.volumes.ListSnapshots(r.PathValue("id"))})
+}
+
+func (s *Server) handleRestoreVolumeSnapshot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		SnapshotID string `json:"snapshot_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.SnapshotID == "" {
+		writeError(w, http.StatusBadRequest, errors.New("snapshot_id is required"))
+		return
+	}
+	if err := s.volumes.RestoreSnapshot(id, req.SnapshotID); err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "restored", "snapshot_id": req.SnapshotID})
 }
 
 func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {

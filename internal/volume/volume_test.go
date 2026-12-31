@@ -48,6 +48,19 @@ func TestVolumeManagerLifecycle(t *testing.T) {
 	if err != nil || string(restored) != "persisted" {
 		t.Fatalf("restored data mismatch: %q err=%v", restored, err)
 	}
+
+	vsnap, err := mgr.CreateSnapshot(v.ID, "v1")
+	if err != nil || vsnap.SizeBytes == 0 {
+		t.Fatalf("CreateSnapshot failed: %v", err)
+	}
+	_ = os.WriteFile(testFile, []byte("overwritten"), 0o644)
+	if err := mgr.RestoreSnapshot(v.ID, vsnap.ID); err != nil {
+		t.Fatalf("RestoreSnapshot failed: %v", err)
+	}
+	after, _ := os.ReadFile(testFile)
+	if string(after) != "persisted" {
+		t.Fatalf("expected restored content 'persisted', got %q", after)
+	}
 	_ = mgr.Delete(v2.Name)
 
 	if len(mgr.List()) != 1 {

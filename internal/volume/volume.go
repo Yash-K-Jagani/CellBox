@@ -31,11 +31,22 @@ type Volume struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// VolumeSnapshot captures an archived point-in-time copy of a volume.
+type VolumeSnapshot struct {
+	ID        string    `json:"id"`
+	VolumeID  string    `json:"volume_id"`
+	Label     string    `json:"label,omitempty"`
+	SizeBytes int       `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
+	data      []byte
+}
+
 // Manager creates, lists, and deletes persistent CellBox volumes.
 type Manager struct {
 	baseDir string
 	mu      sync.RWMutex
 	vols    map[string]Volume // keyed by Name
+	snaps   map[string]VolumeSnapshot
 }
 
 // NewManager creates a volume Manager storing data under baseDir.
@@ -46,6 +57,7 @@ func NewManager(baseDir string) *Manager {
 	return &Manager{
 		baseDir: baseDir,
 		vols:    make(map[string]Volume),
+		snaps:   make(map[string]VolumeSnapshot),
 	}
 }
 
@@ -241,6 +253,54 @@ func (m *Manager) SetQuota(idOrName string, maxBytes int64) error {
 		}
 	}
 	return fmt.Errorf("%w: %s", ErrVolumeNotFound, idOrName)
+}
+
+// CreateSnapshot archives a volume's current contents in memory.
+func (m *Manager) CreateSnapshot(idOrName, label string) (VolumeSnapshot, error) {
+	v, err := m.Get(idOrName)
+	if err != nil {
+		return VolumeSnapshot{}, err
+	}
+	data, err := m.ExportTarBytes(v.ID)
+	if err != nil {
+		return VolumeSnapshot{}, err
+	}
+	snap := VolumeSnapshot{
+		ID:        "vsnap-" + randomHex(4),
+		VolumeID:  v.ID,
+		Label:     label,
+		SizeBytes: len(data),
+		CreatedAt: time.Now().UTC(),
+		data:      data,
+	}
+	m.mu.Lock()
+	m.snaps[snap.ID] = snap
+	m.mu.Unlock()
+	return snap, nil
+}
+
+// ListSnapshots returns all snapshots for a volume (or all if empty).
+func (m *Manager) ListSnapshots(volumeID string) []VolumeSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]VolumeSnapshot, 0)
+	for _, s := range m.snaps {
+		if volumeID == "" || s.VolumeID == volumeID {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// RestoreSnapshot restores a saved volume snapshot into idOrName.
+func (m *Manager) RestoreSnapshot(idOrName, snapID string) error {
+	m.mu.RLock()
+	snap, ok := m.snaps[snapID]
+	m.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("volume snapshot %q not found", snapID)
+	}
+	return m.ImportTarBytes(idOrName, snap.data)
 }
 
 func randomHex(n int) string {
