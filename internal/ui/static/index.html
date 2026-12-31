@@ -185,6 +185,7 @@
           <button class="tab" onclick="setTab('fleet', this)">Fleet</button>
           <button class="tab" onclick="setTab('browser', this)">Browser</button>
           <button class="tab" onclick="setTab('preview', this)">Preview</button>
+          <button class="tab" onclick="setTab('notebook', this)">Notebook</button>
         </div>
 
         <div id="tab-shell">
@@ -323,6 +324,18 @@
           <iframe id="preview-frame" style="width:100%; height:360px; border:1px solid #334155; border-radius:8px; background:#fff;"></iframe>
         </div>
 
+        <div id="tab-notebook" style="display:none;">
+          <div class="row" style="margin-bottom:8px;">
+            <select id="nb-lang" style="width:140px;">
+              <option value="python">Python Kernel</option>
+              <option value="javascript">Node Kernel</option>
+            </select>
+            <button class="secondary" onclick="addNotebookCell()">+ Add Cell</button>
+            <button onclick="runAllNotebookCells()">Run All Cells</button>
+          </div>
+          <div id="nb-cells"></div>
+        </div>
+
         <div id="tab-eval" style="display:none;">
           <div class="row" style="margin-bottom:8px;">
             <button onclick="runEvalSuite()">Run Eval Suite</button>
@@ -400,7 +413,7 @@
       return data;
     }
     function setTab(name, btn) {
-      ["shell","tty","code","files","eval","control","audit","replay","fleet","browser","preview"].forEach(t => {
+      ["shell","tty","code","files","eval","control","audit","replay","fleet","browser","preview","notebook"].forEach(t => {
         document.getElementById("tab-" + t).style.display = t === name ? "block" : "none";
       });
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
@@ -774,6 +787,46 @@
       document.getElementById("preview-frame").src = url;
       document.getElementById("preview-link").href = url;
     }
+    let nbCells = [
+      { code: "x = 21\nprint('x set to', x)", out: "" },
+      { code: "print('x * 2 =', x * 2)", out: "" }
+    ];
+    function renderNotebook() {
+      document.getElementById("nb-cells").innerHTML = nbCells.map((c, i) => `
+        <div style="border:1px solid #1e293b; border-radius:8px; padding:8px; margin-bottom:8px;">
+          <div class="row" style="margin-bottom:6px; justify-content:space-between;">
+            <span class="muted mono">Cell [${i + 1}]</span>
+            <div>
+              <button onclick="runNotebookCell(${i})">Run</button>
+              <button class="danger" onclick="nbCells.splice(${i},1);renderNotebook()">Del</button>
+            </div>
+          </div>
+          <textarea class="code" style="min-height:64px;" oninput="nbCells[${i}].code=this.value">${c.code}</textarea>
+          <pre class="terminal" id="nb-out-${i}" style="min-height:36px; margin-top:6px;">${c.out}</pre>
+        </div>
+      `).join("");
+    }
+    function addNotebookCell() {
+      nbCells.push({ code: "", out: "" });
+      renderNotebook();
+    }
+    async function runNotebookCell(i) {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const language = document.getElementById("nb-lang").value;
+      const res = await api(`/v1/sandboxes/${activeId}/kernel/exec`, {
+        method: "POST",
+        body: JSON.stringify({ language, code: nbCells[i].code })
+      });
+      nbCells[i].out = (res.stdout || "") + (res.stderr ? "\n[stderr]\n" + res.stderr : "");
+      const el = document.getElementById(`nb-out-${i}`);
+      if (el) el.textContent = nbCells[i].out;
+    }
+    async function runAllNotebookCells() {
+      for (let i = 0; i < nbCells.length; i++) {
+        await runNotebookCell(i);
+      }
+    }
+    renderNotebook();
     async function batchExecAll() {
       const shell = document.getElementById("fleet-cmd").value;
       const res = await api("/v1/sandboxes/batch", { method: "POST", body: JSON.stringify({ action: "exec", all: true, shell }) });
@@ -805,6 +858,46 @@
       document.getElementById("preview-frame").src = url;
       document.getElementById("preview-link").href = url;
     }
+    let nbCells = [
+      { code: "x = 21\nprint('x set to', x)", out: "" },
+      { code: "print('x * 2 =', x * 2)", out: "" }
+    ];
+    function renderNotebook() {
+      document.getElementById("nb-cells").innerHTML = nbCells.map((c, i) => `
+        <div style="border:1px solid #1e293b; border-radius:8px; padding:8px; margin-bottom:8px;">
+          <div class="row" style="margin-bottom:6px; justify-content:space-between;">
+            <span class="muted mono">Cell [${i + 1}]</span>
+            <div>
+              <button onclick="runNotebookCell(${i})">Run</button>
+              <button class="danger" onclick="nbCells.splice(${i},1);renderNotebook()">Del</button>
+            </div>
+          </div>
+          <textarea class="code" style="min-height:64px;" oninput="nbCells[${i}].code=this.value">${c.code}</textarea>
+          <pre class="terminal" id="nb-out-${i}" style="min-height:36px; margin-top:6px;">${c.out}</pre>
+        </div>
+      `).join("");
+    }
+    function addNotebookCell() {
+      nbCells.push({ code: "", out: "" });
+      renderNotebook();
+    }
+    async function runNotebookCell(i) {
+      if (!activeId) return toast("Select a sandbox first", true);
+      const language = document.getElementById("nb-lang").value;
+      const res = await api(`/v1/sandboxes/${activeId}/kernel/exec`, {
+        method: "POST",
+        body: JSON.stringify({ language, code: nbCells[i].code })
+      });
+      nbCells[i].out = (res.stdout || "") + (res.stderr ? "\n[stderr]\n" + res.stderr : "");
+      const el = document.getElementById(`nb-out-${i}`);
+      if (el) el.textContent = nbCells[i].out;
+    }
+    async function runAllNotebookCells() {
+      for (let i = 0; i < nbCells.length; i++) {
+        await runNotebookCell(i);
+      }
+    }
+    renderNotebook();
     loadSpecs().then(refreshAll);
     (function connectEventsWS() {
       try {
