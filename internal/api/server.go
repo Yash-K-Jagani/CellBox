@@ -71,6 +71,10 @@ type Server struct {
 	rateBuckets     map[string]*rateWindow
 	traceSeq        atomic.Uint64
 	stateStore      *store.Store
+	execHist        [5]atomic.Int64 // <=10ms, <=50ms, <=250ms, <=1000ms, +Inf
+	execSumMS       atomic.Int64
+	codeHist        [5]atomic.Int64
+	codeSumMS       atomic.Int64
 }
 
 type rateWindow struct {
@@ -404,10 +408,46 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func recordHist(hist *[5]atomic.Int64, sum *atomic.Int64, ms int64) {
+	sum.Add(ms)
+	hist[4].Add(1)
+	if ms <= 1000 {
+		hist[3].Add(1)
+	}
+	if ms <= 250 {
+		hist[2].Add(1)
+	}
+	if ms <= 50 {
+		hist[1].Add(1)
+	}
+	if ms <= 10 {
+		hist[0].Add(1)
+	}
+}
+
+func writePromHist(w http.ResponseWriter, name string, hist *[5]atomic.Int64, sum *atomic.Int64) {
+	bounds := []string{"10", "50", "250", "1000", "+Inf"}
+	_, _ = fmt.Fprintf(w, "# TYPE %s histogram\n", name)
+	for i, le := range bounds {
+		_, _ = fmt.Fprintf(w, "%s_bucket{le=%q} %d\n", name, le, hist[i].Load())
+	}
+	_, _ = fmt.Fprintf(w, "%s_sum %d\n%s_count %d\n", name, sum.Load(), name, hist[4].Load())
+}
+
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-	active := len(s.mgr.List())
-	_, _ = fmt.Fprintf(w, "# TYPE cellbox_active_sandboxes gauge\ncellbox_active_sandboxes %d\n", active)
+	list := s.mgr.List()
+	var totalMem int64
+	var totalCPU float64
+	for _, sb := range list {
+		totalMem += sb.Config.Limits.MemoryMB
+		totalCPU += sb.Config.Limits.CPUs
+	}
+	_, _ = fmt.Fprintf(w, "# TYPE cellbox_active_sandboxes gauge\ncellbox_active_sandboxes %d\n", len(list))
+	_, _ = fmt.Fprintf(w, "# TYPE cellbox_fleet_memory_mb gauge\ncellbox_fleet_memory_mb %d\n", totalMem)
+	_, _ = fmt.Fprintf(w, "# TYPE cellbox_fleet_cpus gauge\ncellbox_fleet_cpus %.2f\n", totalCPU)
+	writePromHist(w, "cellbox_exec_duration_ms", &s.execHist, &s.execSumMS)
+	writePromHist(w, "cellbox_code_run_duration_ms", &s.codeHist, &s.codeSumMS)
 	if s.pool != nil {
 		ps := s.pool.Stats()
 		_, _ = fmt.Fprintf(w, "# TYPE cellbox_pool_warm_hits_total counter\ncellbox_pool_warm_hits_total %d\n", ps.WarmHits)
@@ -1401,6 +1441,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		DurationMS: res.Duration.Milliseconds(),
 	})
 	s.metering.RecordExec(id, res.Duration.Milliseconds())
+	recordHist(&s.execHist, &s.execSumMS, res.Duration.Milliseconds())
 	s.recorder.Record(id, recorder.Frame{
 		Kind:       "exec",
 		Input:      map[string]any{"cmd": req.Cmd, "shell": req.Shell, "work_dir": req.WorkDir},
@@ -1751,6 +1792,7 @@ func (s *Server) handleRunCode(w http.ResponseWriter, r *http.Request) {
 	res.Stdout = s.vault.Scrub(res.Stdout)
 	res.Stderr = s.vault.Scrub(res.Stderr)
 	s.metering.RecordCodeRun(tenantID, res.Duration.Milliseconds())
+	recordHist(&s.codeHist, &s.codeSumMS, res.Duration.Milliseconds())
 	s.audit.Record(audit.Event{Action: "code.run", SandboxID: res.SandboxID, Detail: res.Language, Status: "ok", DurationMS: res.Duration.Milliseconds()})
 	s.recorder.Record(res.SandboxID, recorder.Frame{
 		Kind:       "code_run",

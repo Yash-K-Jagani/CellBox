@@ -104,6 +104,17 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 	}
 	_, _ = doJSON(t, cli, http.MethodDelete, ts.URL+"/v1/secrets/MY_API_TOKEN", nil)
 
+	// Check Prometheus /metrics histogram output
+	mResp, mErr := cli.Get(ts.URL + "/metrics")
+	if mErr != nil || mResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /metrics failed: %v", mErr)
+	}
+	mBody, _ := io.ReadAll(mResp.Body)
+	_ = mResp.Body.Close()
+	if !strings.Contains(string(mBody), "cellbox_code_run_duration_ms_bucket") {
+		t.Fatalf("expected prometheus histogram in /metrics, got %s", string(mBody))
+	}
+
 	// 3. Sandbox create with volume, files, exec, snapshot, fork, recording
 	code, sb := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes", map[string]any{
 		"spec":   "coding",
