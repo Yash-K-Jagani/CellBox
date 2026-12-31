@@ -364,6 +364,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/templates", s.handleListTemplates)
 	s.mux.HandleFunc("POST /v1/volumes", s.handleCreateVolume)
 	s.mux.HandleFunc("GET /v1/volumes", s.handleListVolumes)
+	s.mux.HandleFunc("POST /v1/volumes/{id}/sync", s.handleSyncVolume)
 	s.mux.HandleFunc("DELETE /v1/volumes/{id}", s.handleDeleteVolume)
 	s.mux.HandleFunc("POST /v1/secrets", s.handleSetSecret)
 	s.mux.HandleFunc("GET /v1/secrets", s.handleListSecrets)
@@ -1957,6 +1958,63 @@ func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "name": name})
+}
+
+func (s *Server) handleSyncVolume(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Direction string `json:"direction"` // push, pull
+		Endpoint  string `json:"endpoint"`
+		Bucket    string `json:"bucket"`
+		Region    string `json:"region"`
+		AccessKey string `json:"access_key"`
+		SecretKey string `json:"secret_key"`
+		Key       string `json:"key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Endpoint == "" || req.Bucket == "" {
+		writeError(w, http.StatusBadRequest, errors.New("endpoint and bucket are required"))
+		return
+	}
+	if req.Key == "" {
+		req.Key = "volumes/" + id + ".tar.gz"
+	}
+	s3 := &snapshot.S3Store{
+		Endpoint:  req.Endpoint,
+		Bucket:    req.Bucket,
+		Region:    req.Region,
+		AccessKey: req.AccessKey,
+		SecretKey: req.SecretKey,
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Direction)) {
+	case "", "push":
+		data, err := s.volumes.ExportTarBytes(id)
+		if err != nil {
+			writeMappedError(w, err)
+			return
+		}
+		if err := s3.Put(r.Context(), req.Key, data); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "pushed", "key": req.Key, "bytes": len(data)})
+	case "pull":
+		data, err := s3.Get(r.Context(), req.Key)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		if err := s.volumes.ImportTarBytes(id, data); err != nil {
+			writeMappedError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "pulled", "key": req.Key, "bytes": len(data)})
+	default:
+		writeError(w, http.StatusBadRequest, errors.New("direction must be push or pull"))
+	}
 }
 
 func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {

@@ -28,6 +28,20 @@ func TestVolumeManagerLifecycle(t *testing.T) {
 	testFile := filepath.Join(v.HostPath, "data.txt")
 	_ = os.WriteFile(testFile, []byte("persisted"), 0o644)
 
+	tarBytes, err := mgr.ExportTarBytes(v.ID)
+	if err != nil || len(tarBytes) == 0 {
+		t.Fatalf("ExportTarBytes failed: %v", err)
+	}
+	v2, _ := mgr.Create("project-cache-restored")
+	if err := mgr.ImportTarBytes(v2.ID, tarBytes); err != nil {
+		t.Fatalf("ImportTarBytes failed: %v", err)
+	}
+	restored, err := os.ReadFile(filepath.Join(v2.HostPath, "data.txt"))
+	if err != nil || string(restored) != "persisted" {
+		t.Fatalf("restored data mismatch: %q err=%v", restored, err)
+	}
+	_ = mgr.Delete(v2.Name)
+
 	if len(mgr.List()) != 1 {
 		t.Fatalf("expected 1 volume")
 	}

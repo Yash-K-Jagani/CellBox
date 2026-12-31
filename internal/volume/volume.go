@@ -1,10 +1,14 @@
 package volume
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,6 +123,92 @@ func (m *Manager) Delete(idOrName string) error {
 		return fmt.Errorf("%w: %s", ErrVolumeNotFound, idOrName)
 	}
 	return os.RemoveAll(v.HostPath)
+}
+
+// ExportTarBytes archives the volume directory as a gzipped tar byte slice.
+func (m *Manager) ExportTarBytes(idOrName string) ([]byte, error) {
+	v, err := m.Get(idOrName)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	walkErr := filepath.Walk(v.HostPath, func(p string, info os.FileInfo, err error) error {
+		if err != nil || p == v.HostPath {
+			return err
+		}
+		rel, _ := filepath.Rel(v.HostPath, p)
+		rel = filepath.ToSlash(rel)
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = rel
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			f, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(tw, f)
+			_ = f.Close()
+			return copyErr
+		}
+		return nil
+	})
+	_ = tw.Close()
+	_ = gz.Close()
+	if walkErr != nil {
+		return nil, walkErr
+	}
+	return buf.Bytes(), nil
+}
+
+// ImportTarBytes extracts a gzipped tar archive into the volume directory.
+func (m *Manager) ImportTarBytes(idOrName string, data []byte) error {
+	v, err := m.Get(idOrName)
+	if err != nil {
+		return err
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	absRoot, _ := filepath.Abs(v.HostPath)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(absRoot, filepath.FromSlash(hdr.Name))
+		absTarget, _ := filepath.Abs(target)
+		if absTarget != absRoot && !strings.HasPrefix(absTarget, absRoot+string(filepath.Separator)) {
+			continue
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			_ = os.MkdirAll(absTarget, 0o755)
+			continue
+		}
+		_ = os.MkdirAll(filepath.Dir(absTarget), 0o755)
+		f, err := os.OpenFile(absTarget, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(f, tr)
+		_ = f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+	return nil
 }
 
 func randomHex(n int) string {
