@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -70,6 +71,43 @@ func ValidateModule(data []byte) (uint32, error) {
 	return ver, nil
 }
 
+// ModuleInfo summarizes parsed WebAssembly binary sections.
+type ModuleInfo struct {
+	Version  uint32   `json:"version"`
+	Bytes    int      `json:"bytes"`
+	Sections []string `json:"sections"`
+}
+
+// InspectModule parses all top-level WebAssembly binary sections in-process.
+func InspectModule(data []byte) (ModuleInfo, error) {
+	ver, err := ValidateModule(data)
+	if err != nil {
+		return ModuleInfo{}, err
+	}
+	sectionNames := map[byte]string{
+		0: "custom", 1: "type", 2: "import", 3: "function", 4: "table",
+		5: "memory", 6: "global", 7: "export", 8: "start", 9: "element",
+		10: "code", 11: "data", 12: "datacount",
+	}
+	info := ModuleInfo{Version: ver, Bytes: len(data)}
+	pos := 8
+	for pos < len(data) {
+		secID := data[pos]
+		pos++
+		secLen, n := binary.Uvarint(data[pos:])
+		if n <= 0 || pos+n+int(secLen) > len(data) {
+			return info, fmt.Errorf("malformed wasm section %d at offset %d", secID, pos)
+		}
+		name := sectionNames[secID]
+		if name == "" {
+			name = fmt.Sprintf("unknown(%d)", secID)
+		}
+		info.Sections = append(info.Sections, name)
+		pos += n + int(secLen)
+	}
+	return info, nil
+}
+
 func (d *Driver) buildWasmArgs(sb *sandbox.Sandbox, moduleHostPath string, moduleArgs []string, env map[string]string) []string {
 	args := []string{"run", "--dir=" + sb.DriverID + "::" + sandbox.DefaultWorkspaceDir}
 	for k, v := range env {
@@ -122,6 +160,22 @@ func (d *Driver) ExecStream(ctx context.Context, sb *sandbox.Sandbox, req sandbo
 			return 1, nil
 		}
 		_, _ = fmt.Fprintf(stdout, "valid wasm binary (version %d, %d bytes)\n", ver, len(raw))
+		return 0, nil
+	}
+
+	// Built-in zero-dependency Wasm section inspector: `wasm-inspect <path>`
+	if parts[0] == "wasm-inspect" && len(parts) >= 2 {
+		raw, err := d.ws.ReadFile(ctx, sb, parts[1])
+		if err != nil {
+			return 1, err
+		}
+		info, err := InspectModule(raw)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err.Error())
+			return 1, nil
+		}
+		b, _ := json.Marshal(info)
+		_, _ = fmt.Fprintln(stdout, string(b))
 		return 0, nil
 	}
 

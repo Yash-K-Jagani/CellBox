@@ -24,8 +24,8 @@ func TestWasmDriverWorkspaceAndValidation(t *testing.T) {
 	}
 	defer func() { _ = drv.Destroy(ctx, sb) }()
 
-	// Minimal valid WebAssembly module header (\0asm + version 1)
-	validWasm := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
+	// Minimal valid WebAssembly module header (\0asm + version 1) + empty Type section (id=1, len=1, count=0)
+	validWasm := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00}
 	if err := drv.WriteFile(ctx, sb, "/workspace/hello.wasm", validWasm, 0o644); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
@@ -38,6 +38,13 @@ func TestWasmDriverWorkspaceAndValidation(t *testing.T) {
 	}
 	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "valid wasm binary (version 1") {
 		t.Fatalf("unexpected validate result: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+	}
+
+	inspRes, err := drv.Exec(ctx, sb, sandbox.ExecRequest{
+		Cmd: []string{"wasm-inspect", "/workspace/hello.wasm"},
+	})
+	if err != nil || inspRes.ExitCode != 0 || !strings.Contains(inspRes.Stdout, `"type"`) {
+		t.Fatalf("unexpected wasm-inspect result: err=%v res=%+v", err, inspRes)
 	}
 
 	// Verify WASI args construction
