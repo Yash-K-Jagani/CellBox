@@ -331,3 +331,60 @@ func (d *Driver) BuildJailerArgs(sbID string) []string {
 		"--chroot-base-dir", d.cfg.StateDir,
 	}
 }
+
+// SnapshotCreateRequest describes the Firecracker PUT /snapshot/create payload.
+type SnapshotCreateRequest struct {
+	SnapshotType string `json:"snapshot_type"` // Full or Diff
+	SnapshotPath string `json:"snapshot_path"`
+	MemFilePath  string `json:"mem_file_path"`
+}
+
+// SnapshotLoadRequest describes the Firecracker PUT /snapshot/load payload.
+type SnapshotLoadRequest struct {
+	SnapshotPath        string `json:"snapshot_path"`
+	MemFilePath         string `json:"mem_file_path"`
+	EnableDiffSnapshots bool   `json:"enable_diff_snapshots"`
+	ResumeVM            bool   `json:"resume_vm"`
+}
+
+// VsockConfig describes the Firecracker vsock device attached to a microVM.
+type VsockConfig struct {
+	GuestCID uint32 `json:"guest_cid"`
+	UDSPath  string `json:"uds_path"`
+}
+
+// BuildSnapshotCreateBody builds a full or diff Firecracker snapshot request body.
+func (d *Driver) BuildSnapshotCreateBody(sbID string, diff bool) SnapshotCreateRequest {
+	snapType := "Full"
+	if diff {
+		snapType = "Diff"
+	}
+	base := filepath.Join(d.cfg.StateDir, sbID)
+	return SnapshotCreateRequest{
+		SnapshotType: snapType,
+		SnapshotPath: filepath.Join(base, "vmstate.snap"),
+		MemFilePath:  filepath.Join(base, "mem.snap"),
+	}
+}
+
+// BuildSnapshotLoadBody builds a Firecracker snapshot load request for instant resume.
+func (d *Driver) BuildSnapshotLoadBody(sbID string, resume bool) SnapshotLoadRequest {
+	base := filepath.Join(d.cfg.StateDir, sbID)
+	return SnapshotLoadRequest{
+		SnapshotPath:        filepath.Join(base, "vmstate.snap"),
+		MemFilePath:         filepath.Join(base, "mem.snap"),
+		EnableDiffSnapshots: true,
+		ResumeVM:            resume,
+	}
+}
+
+// BuildVsockConfig constructs a deterministic AF_VSOCK configuration for the microVM.
+func (d *Driver) BuildVsockConfig(sbID string, guestCID uint32) VsockConfig {
+	if guestCID < 3 {
+		guestCID = 3
+	}
+	return VsockConfig{
+		GuestCID: guestCID,
+		UDSPath:  filepath.Join(d.cfg.StateDir, sbID, "v.sock"),
+	}
+}

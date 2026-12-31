@@ -76,4 +76,17 @@ func TestFirecrackerGuestAgentClient(t *testing.T) {
 	if !strings.Contains(joined, "--id fc-jail-1") || !strings.Contains(joined, "--uid 1000") {
 		t.Fatalf("unexpected jailer args: %v", jArgs)
 	}
+
+	sc := drv.BuildSnapshotCreateBody("fc-1", true)
+	if sc.SnapshotType != "Diff" || !strings.Contains(sc.MemFilePath, "mem.snap") {
+		t.Fatalf("unexpected snapshot create body: %+v", sc)
+	}
+	sl := drv.BuildSnapshotLoadBody("fc-1", true)
+	if !sl.ResumeVM || !sl.EnableDiffSnapshots {
+		t.Fatalf("unexpected snapshot load body: %+v", sl)
+	}
+	vc := drv.BuildVsockConfig("fc-1", 0)
+	if vc.GuestCID != 3 || !strings.Contains(vc.UDSPath, "v.sock") {
+		t.Fatalf("unexpected vsock config: %+v", vc)
+	}
 }
