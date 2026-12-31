@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -125,6 +126,23 @@ func TestEndToEndAllFeaturesAndLanguages(t *testing.T) {
 	if code != http.StatusOK || fRes["content"] != "hello-cellbox" {
 		t.Fatalf("read file failed: %d %v", code, fRes)
 	}
+
+	// Workspace tar export + import round-trip
+	expResp, expErr := cli.Get(ts.URL + "/v1/sandboxes/" + sbID + "/export")
+	if expErr != nil || expResp.StatusCode != http.StatusOK {
+		t.Fatalf("export tar failed: %v %v", expErr, expResp)
+	}
+	tarBytes, _ := io.ReadAll(expResp.Body)
+	_ = expResp.Body.Close()
+	if len(tarBytes) == 0 {
+		t.Fatalf("expected non-empty tar export")
+	}
+	impReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/sandboxes/"+sbID+"/import", bytes.NewReader(tarBytes))
+	impResp, impErr := cli.Do(impReq)
+	if impErr != nil || impResp.StatusCode != http.StatusOK {
+		t.Fatalf("import tar failed: %v", impErr)
+	}
+	_ = impResp.Body.Close()
 
 	code, snap := doJSON(t, cli, http.MethodPost, ts.URL+"/v1/sandboxes/"+sbID+"/snapshots", map[string]any{"label": "v1"})
 	if code != http.StatusCreated {

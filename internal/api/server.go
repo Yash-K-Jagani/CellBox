@@ -201,6 +201,38 @@ func (s *Server) handleSaveState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 }
 
+func (s *Server) handleExportTar(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		path = sandbox.DefaultWorkspaceDir
+	}
+	rc, err := s.mgr.ExportTar(r.Context(), id, path)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/x-tar")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", id+"-workspace.tar"))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, rc)
+}
+
+func (s *Server) handleImportTar(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		path = "/"
+	}
+	if err := s.mgr.ImportTar(r.Context(), id, path, io.LimitReader(r.Body, 128*1024*1024)); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	s.audit.Record(audit.Event{Action: "workspace.import", SandboxID: id, Detail: path, Status: "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "imported", "path": path})
+}
+
 func (s *Server) allowRate(tenant string) bool {
 	s.rateMu.Lock()
 	defer s.rateMu.Unlock()
@@ -297,6 +329,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/files", s.handleWriteFile)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/files/batch", s.handleBatchWriteFiles)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/files", s.handleReadOrListFile)
+	s.mux.HandleFunc("GET /v1/sandboxes/{id}/export", s.handleExportTar)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/import", s.handleImportTar)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/snapshots", s.handleCreateSnapshot)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/snapshots", s.handleListSnapshots)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/snapshots/{snapId}/restore", s.handleRestoreSnapshot)
