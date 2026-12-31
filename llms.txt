@@ -1,0 +1,45 @@
+# CellBox
+
+> Local-first, high-speed AI agent sandbox platform written in Go. Provides isolated code execution, shell access, persistent volumes, browser/desktop automation, multi-sandbox DAG workflows, MCP tools, and a web studio.
+
+## Install & Run (Zero-Docker)
+
+```bash
+go build -ldflags="-s -w" -o cellbox ./cmd/cellbox
+./cellbox daemon --driver local --addr 127.0.0.1:8080 --pool 2
+```
+
+## Quick Agent Usage
+
+- **MCP (stdio)**: `./cellbox mcp --driver local`
+- **MCP config generator**: `./cellbox mcp-config --driver local`
+- **One-shot code**: `./cellbox code --driver local --lang python "print(6*7)"`
+- **One-shot shell**: `./cellbox run --driver os -- "echo ok"`
+- **Fleet status**: `./cellbox fleet --addr http://127.0.0.1:8080`
+
+## Key HTTP Endpoints
+
+- `GET /healthz` — health check
+- `GET /openapi.json` — OpenAPI 3.1 schema
+- `GET /metrics` — Prometheus metrics & latency histograms
+- `POST /v1/sandboxes` — create sandbox (`spec`: `coding`, `python-dev`, `node-dev`, `strict-interpreter`, `browser`, `data-science`, `systems-cpp-rust`, `gpu-ml`, `postgres-dev`, `redis-cache`, `vector-db`)
+- `GET /v1/sandboxes/summary` — fleet overview
+- `POST /v1/sandboxes/batch` — parallel `create`, `exec`, `destroy`
+- `POST /v1/sandboxes/{id}/exec` — run command
+- `POST /v1/sandboxes/{id}/kernel/exec` — stateful Python/Node REPL
+- `POST /v1/sandboxes/{id}/files` — write file (`GET` to read/list)
+- `POST /v1/sandboxes/{id}/browser` — browser automation
+- `POST /v1/sandboxes/{id}/desktop` — GUI desktop input
+- `POST /v1/sandboxes/{id}/test` — auto-detect & run tests
+- `POST /v1/code/run` — fast ephemeral code runner (pure-Go evaluators for `math`, `json`, `csv`, `ini`, `crypto`, `markdown`, `html`, `regex`, `diff`, `xml`, `base64`, `url`, `jwt`, `uuid`, `yaml`)
+- `POST /v1/workflows` — multi-sandbox DAG workflow
+- `POST /v1/secrets` — secret vault with automatic output redaction
+- `POST /mcp` — Streamable HTTP MCP endpoint
+
+## Docs
+
+- [AGENTS.md](AGENTS.md)
+- [docs/API.md](docs/API.md)
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/DRIVERS.md](docs/DRIVERS.md)
+- [docs/SECURITY.md](docs/SECURITY.md)
