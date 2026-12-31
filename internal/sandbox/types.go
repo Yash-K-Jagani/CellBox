@@ -49,6 +49,7 @@ type SandboxConfig struct {
 	Template          string            `json:"template,omitempty"`
 	Image             string            `json:"image,omitempty"`
 	Volume            string            `json:"volume,omitempty"`
+	VolumeReadOnly    bool              `json:"volume_read_only,omitempty"`
 	GPUs              int               `json:"gpus,omitempty"`
 	GPUDeviceIDs      []string          `json:"gpu_device_ids,omitempty"`
 	Secrets           []string          `json:"secrets,omitempty"`

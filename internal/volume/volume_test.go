@@ -28,6 +28,14 @@ func TestVolumeManagerLifecycle(t *testing.T) {
 	testFile := filepath.Join(v.HostPath, "data.txt")
 	_ = os.WriteFile(testFile, []byte("persisted"), 0o644)
 
+	if err := mgr.SetQuota(v.ID, 1024); err != nil {
+		t.Fatalf("SetQuota failed: %v", err)
+	}
+	used, err := mgr.UsageBytes(v.ID)
+	if err != nil || used != int64(len("persisted")) {
+		t.Fatalf("UsageBytes unexpected: %d err=%v", used, err)
+	}
+
 	tarBytes, err := mgr.ExportTarBytes(v.ID)
 	if err != nil || len(tarBytes) == 0 {
 		t.Fatalf("ExportTarBytes failed: %v", err)

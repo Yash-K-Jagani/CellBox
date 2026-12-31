@@ -19,6 +19,7 @@ import (
 var (
 	ErrVolumeNotFound = errors.New("volume not found")
 	ErrVolumeExists   = errors.New("volume already exists")
+	ErrQuotaExceeded  = errors.New("volume disk quota exceeded")
 )
 
 // Volume is a named persistent host directory that can be mounted as /workspace across sandboxes.
@@ -26,6 +27,7 @@ type Volume struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	HostPath  string    `json:"host_path"`
+	MaxBytes  int64     `json:"max_bytes,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -209,6 +211,36 @@ func (m *Manager) ImportTarBytes(idOrName string, data []byte) error {
 		}
 	}
 	return nil
+}
+
+// UsageBytes calculates the total regular-file bytes stored in a volume.
+func (m *Manager) UsageBytes(idOrName string) (int64, error) {
+	v, err := m.Get(idOrName)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	_ = filepath.Walk(v.HostPath, func(p string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, nil
+}
+
+// SetQuota sets MaxBytes on an existing volume.
+func (m *Manager) SetQuota(idOrName string, maxBytes int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, v := range m.vols {
+		if v.ID == idOrName || v.Name == idOrName {
+			v.MaxBytes = maxBytes
+			m.vols[k] = v
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrVolumeNotFound, idOrName)
 }
 
 func randomHex(n int) string {

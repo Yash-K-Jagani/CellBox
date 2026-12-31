@@ -452,9 +452,10 @@ func buildHostConfig(cfg sandbox.SandboxConfig, roRoot bool) (*container.HostCon
 		}
 		hostCfg.Mounts = []mount.Mount{
 			{
-				Type:   mount.TypeBind,
-				Source: absHost,
-				Target: sandbox.DefaultWorkspaceDir,
+				Type:     mount.TypeBind,
+				Source:   absHost,
+				Target:   sandbox.DefaultWorkspaceDir,
+				ReadOnly: cfg.VolumeReadOnly,
 			},
 		}
 	} else if roRoot {
