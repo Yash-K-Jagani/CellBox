@@ -31,4 +31,15 @@ func TestBuildHostConfigGPUPassthrough(t *testing.T) {
 	if len(hcProfile.DeviceRequests) != 1 || hcProfile.DeviceRequests[0].Count != 1 {
 		t.Fatalf("expected default Count=1 for ProfileGPU, got %+v", hcProfile.DeviceRequests)
 	}
+
+	hcMIG, err := buildHostConfig(sandbox.SandboxConfig{
+		GPUDeviceIDs: []string{"0", "MIG-abc"},
+		Limits:       sandbox.DefaultLimits(),
+	}, true)
+	if err != nil {
+		t.Fatalf("buildHostConfig MIG failed: %v", err)
+	}
+	if len(hcMIG.DeviceRequests) != 1 || len(hcMIG.DeviceRequests[0].DeviceIDs) != 2 || hcMIG.DeviceRequests[0].DeviceIDs[1] != "MIG-abc" {
+		t.Fatalf("unexpected MIG DeviceRequests: %+v", hcMIG.DeviceRequests)
+	}
 }

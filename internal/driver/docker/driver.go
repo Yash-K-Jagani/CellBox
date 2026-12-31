@@ -423,7 +423,15 @@ func buildHostConfig(cfg sandbox.SandboxConfig, roRoot bool) (*container.HostCon
 		},
 	}
 
-	if cfg.GPUs > 0 || cfg.Profile == sandbox.ProfileGPU {
+	if len(cfg.GPUDeviceIDs) > 0 {
+		hostCfg.DeviceRequests = []container.DeviceRequest{
+			{
+				Driver:       "nvidia",
+				DeviceIDs:    append([]string(nil), cfg.GPUDeviceIDs...),
+				Capabilities: [][]string{{"gpu"}},
+			},
+		}
+	} else if cfg.GPUs > 0 || cfg.Profile == sandbox.ProfileGPU {
 		gpuCount := cfg.GPUs
 		if gpuCount <= 0 {
 			gpuCount = 1
