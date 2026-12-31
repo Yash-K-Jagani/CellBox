@@ -22,10 +22,13 @@ type Event struct {
 	Hash       string    `json:"hash,omitempty"`
 }
 
-// Logger is a bounded, thread-safe in-memory ring buffer of recent audit events.
+// Logger is a bounded, thread-safe O(1) circular ring buffer of recent audit events.
 type Logger struct {
 	mu     sync.RWMutex
 	max    int
+	head   int // next write index
+	count  int
+	lastH  string
 	events []Event
 }
 
@@ -36,7 +39,7 @@ func NewLogger(maxEvents int) *Logger {
 	}
 	return &Logger{
 		max:    maxEvents,
-		events: make([]Event, 0, maxEvents),
+		events: make([]Event, maxEvents),
 	}
 }
 
@@ -62,38 +65,46 @@ func computeEventHash(ev Event) string {
 	return string(out[:])
 }
 
-// Record appends an audit event and links its SHA-256 chain hash.
+// Record appends an audit event in O(1) time and links its SHA-256 chain hash.
 func (l *Logger) Record(ev Event) {
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.events) > 0 {
-		ev.PrevHash = l.events[len(l.events)-1].Hash
-	}
+	ev.PrevHash = l.lastH
 	ev.Hash = computeEventHash(ev)
-	if len(l.events) >= l.max {
-		copy(l.events, l.events[1:])
-		l.events[len(l.events)-1] = ev
-		return
+	l.lastH = ev.Hash
+	l.events[l.head] = ev
+	l.head++
+	if l.head == l.max {
+		l.head = 0
 	}
-	l.events = append(l.events, ev)
+	if l.count < l.max {
+		l.count++
+	}
+	l.mu.Unlock()
 }
 
 // VerifyChain checks that every retained audit event's SHA-256 link and hash match.
 func (l *Logger) VerifyChain() (bool, int) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	for i, ev := range l.events {
-		if i > 0 && ev.PrevHash != l.events[i-1].Hash {
-			return false, len(l.events)
+	if l.count == 0 {
+		return true, 0
+	}
+	start := (l.head - l.count + l.max) % l.max
+	var prevHash string
+	for i := 0; i < l.count; i++ {
+		ev := l.events[(start+i)%l.max]
+		if i > 0 && ev.PrevHash != prevHash {
+			return false, l.count
 		}
 		if ev.Hash != computeEventHash(ev) {
-			return false, len(l.events)
+			return false, l.count
 		}
+		prevHash = ev.Hash
 	}
-	return true, len(l.events)
+	return true, l.count
 }
 
 // ExportNDJSON serializes all retained audit events as newline-delimited JSON for SIEM ingestion.
@@ -101,8 +112,9 @@ func (l *Logger) ExportNDJSON() string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	var sb strings.Builder
-	for _, ev := range l.events {
-		if b, err := json.Marshal(ev); err == nil {
+	start := (l.head - l.count + l.max) % l.max
+	for i := 0; i < l.count; i++ {
+		if b, err := json.Marshal(l.events[(start+i)%l.max]); err == nil {
 			sb.Write(b)
 			sb.WriteByte('\n')
 		}
@@ -114,13 +126,13 @@ func (l *Logger) ExportNDJSON() string {
 func (l *Logger) Recent(n int) []Event {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	total := len(l.events)
-	if n <= 0 || n > total {
-		n = total
+	if n <= 0 || n > l.count {
+		n = l.count
 	}
 	out := make([]Event, 0, n)
-	for i := total - 1; i >= total-n; i-- {
-		out = append(out, l.events[i])
+	for i := 1; i <= n; i++ {
+		idx := (l.head - i + l.max) % l.max
+		out = append(out, l.events[idx])
 	}
 	return out
 }
