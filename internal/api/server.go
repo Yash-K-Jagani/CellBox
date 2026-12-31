@@ -373,6 +373,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/git/clone", s.handleGitClone)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/kernel/exec", s.handleKernelExec)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/browser", s.handleBrowserAction)
+	s.mux.HandleFunc("POST /v1/sandboxes/{id}/desktop", s.handleDesktopAction)
 	s.mux.HandleFunc("POST /v1/sandboxes/{id}/locks", s.handleAcquireLock)
 	s.mux.HandleFunc("DELETE /v1/sandboxes/{id}/locks", s.handleReleaseLock)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/memory", s.handleGetMemory)
@@ -1946,6 +1947,25 @@ func (s *Server) handleBrowserAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit.Record(audit.Event{Action: "browser." + res.Action, SandboxID: id, Detail: res.URL, Status: "ok", DurationMS: res.DurationMS})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDesktopAction(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.mgr.Get(id); err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	var req browser.DesktopRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.browser.DesktopAction(r.Context(), id, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 

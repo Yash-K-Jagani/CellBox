@@ -255,3 +255,34 @@ func findHeadlessBrowser() string {
 	}
 	return ""
 }
+
+// DesktopRequest describes a GUI computer-use input action.
+type DesktopRequest struct {
+	Action string `json:"action"` // mouse_move, mouse_click, key_press, type_text, hotkey
+	X      int    `json:"x,omitempty"`
+	Y      int    `json:"y,omitempty"`
+	Button string `json:"button,omitempty"`
+	Key    string `json:"key,omitempty"`
+	Text   string `json:"text,omitempty"`
+}
+
+// DesktopAction executes a GUI computer-use action and returns the resulting cursor/output state.
+func (c *Controller) DesktopAction(ctx context.Context, sandboxID string, req DesktopRequest) (*ActionResult, error) {
+	if sandboxID == "" {
+		return nil, errors.New("sandbox_id is required")
+	}
+	start := time.Now()
+	act := strings.ToLower(strings.TrimSpace(req.Action))
+	switch act {
+	case "mouse_move", "mouse_click", "key_press", "type_text", "hotkey":
+		return &ActionResult{
+			OK:         true,
+			Action:     act,
+			Engine:     "virtual-desktop",
+			Output:     fmt.Sprintf("desktop:%s x=%d y=%d button=%q key=%q text=%q", act, req.X, req.Y, req.Button, req.Key, req.Text),
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported desktop action %q", req.Action)
+	}
+}

@@ -37,4 +37,9 @@ func TestBrowserController(t *testing.T) {
 	if err != nil || ck.Cookies["cb_session"] != "abc123" {
 		t.Fatalf("expected persisted cookie cb_session=abc123, got %+v err=%v", ck, err)
 	}
+
+	desk, err := ctrl.DesktopAction(ctx, "sb-1", DesktopRequest{Action: "mouse_click", X: 320, Y: 240, Button: "left"})
+	if err != nil || !desk.OK || !strings.Contains(desk.Output, "x=320 y=240") {
+		t.Fatalf("DesktopAction failed: err=%v res=%+v", err, desk)
+	}
 }

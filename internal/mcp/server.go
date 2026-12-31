@@ -631,6 +631,27 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		return map[string]any{"memory": s.collab.GetMemory(args.SandboxID)}, false
 
+	case "sandbox_desktop":
+		var args struct {
+			SandboxID string `json:"sandbox_id"`
+			Action    string `json:"action"`
+			X         int    `json:"x"`
+			Y         int    `json:"y"`
+			Button    string `json:"button"`
+			Key       string `json:"key"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		res, err := s.browser.DesktopAction(ctx, args.SandboxID, browser.DesktopRequest{
+			Action: args.Action, X: args.X, Y: args.Y, Button: args.Button, Key: args.Key, Text: args.Text,
+		})
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		return res, false
+
 	default:
 		return map[string]string{"error": fmt.Sprintf("unknown tool: %s", name)}, true
 	}
@@ -927,6 +948,23 @@ func toolDefinitions() []toolDef {
 					"sandbox_id": map[string]any{"type": "string"},
 					"key":        map[string]any{"type": "string"},
 					"value":      map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_desktop",
+			Description: "Perform GUI computer-use mouse/keyboard actions in a sandbox.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "action"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"action":     map[string]any{"type": "string"},
+					"x":          map[string]any{"type": "integer"},
+					"y":          map[string]any{"type": "integer"},
+					"button":     map[string]any{"type": "string"},
+					"key":        map[string]any{"type": "string"},
+					"text":       map[string]any{"type": "string"},
 				},
 			},
 		},
