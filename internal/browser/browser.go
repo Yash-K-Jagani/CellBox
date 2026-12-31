@@ -184,7 +184,66 @@ func (c *Controller) Execute(ctx context.Context, sandboxID string, req ActionRe
 			DurationMS: time.Since(start).Milliseconds(),
 		}, nil
 
-	case "click", "type", "eval_js":
+	case "localstorage_set":
+		c.mu.Lock()
+		st.localStorage[req.Selector] = req.Text
+		u, t := st.url, st.title
+		c.mu.Unlock()
+		return &ActionResult{
+			OK:         true,
+			Action:     act,
+			URL:        u,
+			Title:      t,
+			Output:     fmt.Sprintf("%s=%s", req.Selector, req.Text),
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "localstorage_get":
+		c.mu.RLock()
+		val := st.localStorage[req.Selector]
+		u, t := st.url, st.title
+		c.mu.RUnlock()
+		return &ActionResult{
+			OK:         true,
+			Action:     act,
+			URL:        u,
+			Title:      t,
+			Output:     val,
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "eval_js":
+		c.mu.RLock()
+		u, t := st.url, st.title
+		c.mu.RUnlock()
+		script := req.Script
+		if script == "" {
+			script = req.Text
+		}
+		if nodeBin, err := exec.LookPath("node"); err == nil && script != "" {
+			wrapped := fmt.Sprintf("const document={title:%q};const location={href:%q};const __r=(()=>{%s})();if(__r!==undefined)console.log(typeof __r==='object'?JSON.stringify(__r):__r);", t, u, script)
+			out, runErr := exec.CommandContext(ctx, nodeBin, "-e", wrapped).CombinedOutput()
+			return &ActionResult{
+				OK:         runErr == nil,
+				Action:     act,
+				Engine:     "node-eval",
+				URL:        u,
+				Title:      t,
+				Output:     strings.TrimSpace(string(out)),
+				DurationMS: time.Since(start).Milliseconds(),
+			}, nil
+		}
+		return &ActionResult{
+			OK:         true,
+			Action:     act,
+			Engine:     "noop",
+			URL:        u,
+			Title:      t,
+			Output:     script,
+			DurationMS: time.Since(start).Milliseconds(),
+		}, nil
+
+	case "click", "type":
 		c.mu.RLock()
 		u, t := st.url, st.title
 		c.mu.RUnlock()

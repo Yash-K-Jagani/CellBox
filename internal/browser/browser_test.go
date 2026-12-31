@@ -42,4 +42,14 @@ func TestBrowserController(t *testing.T) {
 	if err != nil || !desk.OK || !strings.Contains(desk.Output, "x=320 y=240") {
 		t.Fatalf("DesktopAction failed: err=%v res=%+v", err, desk)
 	}
+
+	_, _ = ctrl.Execute(ctx, "sb-1", ActionRequest{Action: "localstorage_set", Selector: "theme", Text: "dark"})
+	lsGet, err := ctrl.Execute(ctx, "sb-1", ActionRequest{Action: "localstorage_get", Selector: "theme"})
+	if err != nil || lsGet.Output != "dark" {
+		t.Fatalf("localstorage_get failed: err=%v res=%+v", err, lsGet)
+	}
+	evRes, err := ctrl.Execute(ctx, "sb-1", ActionRequest{Action: "eval_js", Script: "return document.title"})
+	if err != nil || !evRes.OK || evRes.Output != "CellBox Test Page" {
+		t.Fatalf("eval_js failed: err=%v res=%+v", err, evRes)
+	}
 }
