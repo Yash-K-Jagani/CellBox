@@ -1,0 +1,6 @@
+[package]
+name = "cellbox-sdk"
+version = "0.1.0"
+edition = "2021"
+description = "Rust client SDK for the CellBox AI Agent Sandbox API"
+license = "MIT"
