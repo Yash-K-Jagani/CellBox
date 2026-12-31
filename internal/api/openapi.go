@@ -19,6 +19,7 @@ func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 			"/v1/audit":                              map[string]any{"get": map[string]any{"summary": "Recent audit events"}},
 			"/v1/sandboxes":                          map[string]any{"get": map[string]any{"summary": "List sandboxes"}, "post": map[string]any{"summary": "Create sandbox"}},
 			"/v1/sandboxes/summary":                  map[string]any{"get": map[string]any{"summary": "Aggregated fleet summary"}},
+			"/v1/sandboxes/logs/ws":                  map[string]any{"get": map[string]any{"summary": "Multiplexed live sandbox log stream (WS)"}},
 			"/v1/sandboxes/batch":                    map[string]any{"post": map[string]any{"summary": "Parallel batch create/exec/destroy"}},
 			"/v1/sandboxes/{id}":                     map[string]any{"get": map[string]any{"summary": "Get sandbox"}, "delete": map[string]any{"summary": "Destroy sandbox"}},
 			"/v1/sandboxes/{id}/stats":               map[string]any{"get": map[string]any{"summary": "Live sandbox telemetry"}},

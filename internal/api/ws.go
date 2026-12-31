@@ -170,6 +170,43 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleSandboxLogsWS(w http.ResponseWriter, r *http.Request) {
+	wc, err := upgradeWebSocket(w, r)
+	if err != nil {
+		return
+	}
+	defer wc.Close()
+
+	filterID := r.URL.Query().Get("sandbox_id")
+	ch, cancel := s.webhooks.Watch()
+	defer cancel()
+
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if filterID != "" && ev.SandboxID != filterID {
+				continue
+			}
+			b, _ := json.Marshal(ev)
+			if err := wc.WriteText(string(b)); err != nil {
+				return
+			}
+		case <-ticker.C:
+			if err := wc.WriteText(`{"type":"ping"}`); err != nil {
+				return
+			}
+		}
+	}
+}
+
 func parseTTYResize(msg string) (int, int, bool) {
 	trimmed := strings.TrimSpace(msg)
 	if !strings.HasPrefix(trimmed, "{") {

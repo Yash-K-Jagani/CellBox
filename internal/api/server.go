@@ -331,6 +331,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/sandboxes", s.handleCreateSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes", s.handleListSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/summary", s.handleSandboxesSummary)
+	s.mux.HandleFunc("GET /v1/sandboxes/logs/ws", s.handleSandboxLogsWS)
 	s.mux.HandleFunc("POST /v1/sandboxes/batch", s.handleBatchSandboxes)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}", s.handleGetSandbox)
 	s.mux.HandleFunc("GET /v1/sandboxes/{id}/stats", s.handleSandboxStats)
@@ -1472,6 +1473,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	})
 	s.metering.RecordExec(id, res.Duration.Milliseconds())
 	recordHist(&s.execHist, &s.execSumMS, res.Duration.Milliseconds())
+	s.webhooks.Emit("sandbox.exec", id, map[string]any{"exit_code": res.ExitCode, "stdout": res.Stdout, "stderr": res.Stderr})
 	s.recorder.Record(id, recorder.Frame{
 		Kind:       "exec",
 		Input:      map[string]any{"cmd": req.Cmd, "shell": req.Shell, "work_dir": req.WorkDir},
