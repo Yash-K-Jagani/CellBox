@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,11 +41,25 @@ func NewLogger(maxEvents int) *Logger {
 }
 
 func computeEventHash(ev Event) string {
-	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%s",
-		ev.Timestamp.UTC().Format(time.RFC3339Nano),
-		ev.Action, ev.SandboxID, ev.Detail, ev.Status, ev.DurationMS, ev.PrevHash)
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+	var stack [256]byte
+	buf := stack[:0]
+	buf = ev.Timestamp.UTC().AppendFormat(buf, time.RFC3339Nano)
+	buf = append(buf, '|')
+	buf = append(buf, ev.Action...)
+	buf = append(buf, '|')
+	buf = append(buf, ev.SandboxID...)
+	buf = append(buf, '|')
+	buf = append(buf, ev.Detail...)
+	buf = append(buf, '|')
+	buf = append(buf, ev.Status...)
+	buf = append(buf, '|')
+	buf = strconv.AppendInt(buf, ev.DurationMS, 10)
+	buf = append(buf, '|')
+	buf = append(buf, ev.PrevHash...)
+	sum := sha256.Sum256(buf)
+	var out [64]byte
+	hex.Encode(out[:], sum[:])
+	return string(out[:])
 }
 
 // Record appends an audit event and links its SHA-256 chain hash.

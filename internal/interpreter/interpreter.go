@@ -467,12 +467,15 @@ func (r *Runner) SetCompileCache(cc *CompileCache) {
 
 // Run executes a code snippet and returns structured output.
 func (r *Runner) Run(ctx context.Context, req CodeRequest) (*CodeResult, error) {
-	langKey := strings.ToLower(strings.TrimSpace(req.Language))
-	spec, ok := languages[langKey]
+	spec, ok := languages[req.Language]
 	if !ok {
-		return nil, fmt.Errorf("%w: unsupported language %q", sandbox.ErrInvalidRequest, req.Language)
+		langKey := strings.ToLower(strings.TrimSpace(req.Language))
+		spec, ok = languages[langKey]
+		if !ok {
+			return nil, fmt.Errorf("%w: unsupported language %q", sandbox.ErrInvalidRequest, req.Language)
+		}
 	}
-	if strings.TrimSpace(req.Code) == "" {
+	if req.Code == "" || (req.Code[0] <= ' ' && strings.TrimSpace(req.Code) == "") {
 		return nil, fmt.Errorf("%w: code must not be empty", sandbox.ErrInvalidRequest)
 	}
 

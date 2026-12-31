@@ -1,13 +1,14 @@
 package otel
 
 import (
-	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var traceCounter atomic.Uint64
 
 // Span represents a lightweight OpenTelemetry-compatible trace span.
 type Span struct {
@@ -35,25 +36,59 @@ func NewRecorder(maxSpans int) *Recorder {
 	return &Recorder{max: maxSpans, spans: make([]Span, 0, maxSpans)}
 }
 
-func randHex(bytesLen int) string {
-	b := make([]byte, bytesLen)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+func writeHex64(dst []byte, v uint64) {
+	const hexDigits = "0123456789abcdef"
+	for i := 15; i >= 0; i-- {
+		dst[i] = hexDigits[v&0x0f]
+		v >>= 4
+	}
 }
 
-// ParseOrCreateTraceparent parses an incoming W3C traceparent header or creates a new trace.
+// ParseOrCreateTraceparent parses an incoming W3C traceparent header or creates a new trace with minimal allocations.
 func ParseOrCreateTraceparent(header string) (traceID, parentSpanID, spanID, traceparent string) {
-	spanID = randHex(8)
-	parts := strings.Split(strings.TrimSpace(header), "-")
-	if len(parts) == 4 && len(parts[1]) == 32 && len(parts[2]) == 16 {
-		traceID = parts[1]
-		parentSpanID = parts[2]
+	var buf [55]byte
+	buf[0] = '0'
+	buf[1] = '0'
+	buf[2] = '-'
+	buf[35] = '-'
+	buf[52] = '-'
+	buf[53] = '0'
+	buf[54] = '1'
+
+	sVal := traceCounter.Add(1)
+	// Mix counter with splitmix64 for well-distributed span/trace IDs with zero syscalls.
+	z := sVal + 0x9e3779b97f4a7c15
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	spanNum := z ^ (z >> 31)
+	writeHex64(buf[36:52], spanNum)
+
+	if len(header) == 55 && header[0] == '0' && header[1] == '0' && header[2] == '-' && header[35] == '-' && header[52] == '-' {
+		copy(buf[3:35], header[3:35])
+		parentSpanID = header[36:52]
+	} else if len(header) > 0 {
+		parts := strings.Split(strings.TrimSpace(header), "-")
+		if len(parts) == 4 && len(parts[1]) == 32 && len(parts[2]) == 16 {
+			copy(buf[3:35], parts[1])
+			parentSpanID = parts[2]
+		} else {
+			tHi := uint64(time.Now().UnixNano())
+			writeHex64(buf[3:19], tHi)
+			writeHex64(buf[19:35], spanNum^0x517cc1b727220a95)
+		}
 	} else {
-		traceID = randHex(16)
+		tHi := uint64(time.Now().UnixNano())
+		writeHex64(buf[3:19], tHi)
+		writeHex64(buf[19:35], spanNum^0x517cc1b727220a95)
 	}
-	traceparent = fmt.Sprintf("00-%s-%s-01", traceID, spanID)
+	traceparent = string(buf[:])
+	traceID = traceparent[3:35]
+	spanID = traceparent[36:52]
 	return
 }
+
+// Keep hex import referenced cleanly if needed elsewhere.
+var _ = hex.EncodeToString
 
 // Record stores a completed Span.
 func (r *Recorder) Record(sp Span) {

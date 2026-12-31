@@ -28,11 +28,31 @@ type entry struct {
 	value string
 }
 
+type secretPair struct {
+	name string
+	val  string
+}
+
 // Store holds scoped secrets and scrubs secret values from sandbox outputs.
 type Store struct {
 	mu      sync.RWMutex
 	secrets map[string]entry
+	pairs   []secretPair
 	key     []byte // optional 32-byte AES-256 key
+}
+
+func (s *Store) rebuildPairsLocked() {
+	if len(s.secrets) == 0 {
+		s.pairs = nil
+		return
+	}
+	pairs := make([]secretPair, 0, len(s.secrets))
+	for k, e := range s.secrets {
+		if e.value != "" {
+			pairs = append(pairs, secretPair{name: k, val: e.value})
+		}
+	}
+	s.pairs = pairs
 }
 
 // EnableEncryption configures AES-256-GCM key derivation from passphrase.
@@ -142,6 +162,7 @@ func (s *Store) Set(name, value string, domains []string) error {
 		},
 		value: value,
 	}
+	s.rebuildPairsLocked()
 	s.mu.Unlock()
 	return nil
 }
@@ -177,28 +198,24 @@ func (s *Store) Delete(name string) error {
 		return ErrSecretNotFound
 	}
 	delete(s.secrets, name)
+	s.rebuildPairsLocked()
 	return nil
 }
 
-// Scrub replaces any known secret value in text with [REDACTED:<NAME>].
+// Scrub replaces any known secret value in text with [REDACTED:<NAME>] with zero allocations on clean outputs.
 func (s *Store) Scrub(text string) string {
 	if text == "" {
 		return text
 	}
 	s.mu.RLock()
-	if len(s.secrets) == 0 {
-		s.mu.RUnlock()
+	pairs := s.pairs
+	s.mu.RUnlock()
+	if len(pairs) == 0 {
 		return text
 	}
-	pairs := make([]struct{ name, val string }, 0, len(s.secrets))
-	for k, e := range s.secrets {
-		pairs = append(pairs, struct{ name, val string }{name: k, val: e.value})
-	}
-	s.mu.RUnlock()
-
-	for _, p := range pairs {
-		if p.val != "" && strings.Contains(text, p.val) {
-			text = strings.ReplaceAll(text, p.val, "[REDACTED:"+p.name+"]")
+	for i := range pairs {
+		if strings.Contains(text, pairs[i].val) {
+			text = strings.ReplaceAll(text, pairs[i].val, "[REDACTED:"+pairs[i].name+"]")
 		}
 	}
 	return text
