@@ -151,6 +151,7 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 					"name":    "cellbox",
 					"version": "0.1.0",
 				},
+				"instructions": serverInstructions,
 			},
 		}
 	case "ping":
@@ -214,10 +215,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "sandbox_exec":
 		var args struct {
-			SandboxID  string  `json:"sandbox_id"`
-			Shell      string  `json:"shell"`
-			WorkDir    string  `json:"work_dir"`
-			TimeoutSec float64 `json:"timeout_sec"`
+			SandboxID      string  `json:"sandbox_id"`
+			Shell          string  `json:"shell"`
+			WorkDir        string  `json:"work_dir"`
+			TimeoutSec     float64 `json:"timeout_sec"`
+			MaxOutputBytes int     `json:"max_output_bytes"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return map[string]string{"error": err.Error()}, true
@@ -228,16 +230,36 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		res, err := s.mgr.Exec(ctx, args.SandboxID, req)
 		if err != nil {
-			return map[string]string{"error": err.Error()}, true
+			return map[string]any{
+				"error": err.Error(),
+				"hint":  inferErrorHint(1, "", err.Error()),
+			}, true
 		}
-		return res, false
+		stdout, stdoutTrunc := truncateOutput(res.Stdout, args.MaxOutputBytes)
+		stderr, stderrTrunc := truncateOutput(res.Stderr, args.MaxOutputBytes)
+		out := map[string]any{
+			"exit_code":   res.ExitCode,
+			"stdout":      stdout,
+			"stderr":      stderr,
+			"duration":    res.Duration,
+			"duration_ms": res.Duration.Milliseconds(),
+			"timed_out":   res.TimedOut,
+		}
+		if stdoutTrunc || stderrTrunc {
+			out["truncated"] = true
+		}
+		if hint := inferErrorHint(res.ExitCode, res.Stdout, res.Stderr); hint != "" {
+			out["hint"] = hint
+		}
+		return out, false
 
 	case "sandbox_run_code":
 		var args struct {
-			Language   string  `json:"language"`
-			Code       string  `json:"code"`
-			SandboxID  string  `json:"sandbox_id"`
-			TimeoutSec float64 `json:"timeout_sec"`
+			Language       string  `json:"language"`
+			Code           string  `json:"code"`
+			SandboxID      string  `json:"sandbox_id"`
+			TimeoutSec     float64 `json:"timeout_sec"`
+			MaxOutputBytes int     `json:"max_output_bytes"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return map[string]string{"error": err.Error()}, true
@@ -252,9 +274,39 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		}
 		res, err := s.runner.Run(ctx, req)
 		if err != nil {
-			return map[string]string{"error": err.Error()}, true
+			return map[string]any{
+				"error": err.Error(),
+				"hint":  inferErrorHint(1, "", err.Error()),
+			}, true
 		}
-		return res, false
+		stdout, stdoutTrunc := truncateOutput(res.Stdout, args.MaxOutputBytes)
+		stderr, stderrTrunc := truncateOutput(res.Stderr, args.MaxOutputBytes)
+		out := map[string]any{
+			"sandbox_id":  res.SandboxID,
+			"language":    res.Language,
+			"exit_code":   res.ExitCode,
+			"stdout":      stdout,
+			"stderr":      stderr,
+			"duration":    res.Duration,
+			"duration_ms": res.DurationMS,
+			"timed_out":   res.TimedOut,
+		}
+		if stdoutTrunc || stderrTrunc {
+			out["truncated"] = true
+		}
+		if hint := inferErrorHint(res.ExitCode, res.Stdout, res.Stderr); hint != "" {
+			out["hint"] = hint
+		}
+		return out, false
+
+	case "sandbox_edit_file":
+		return s.handleEditFile(ctx, rawArgs)
+
+	case "sandbox_search":
+		return s.handleSearch(ctx, rawArgs)
+
+	case "sandbox_test":
+		return s.handleTest(ctx, rawArgs)
 
 	case "sandbox_read_file":
 		var args struct {
@@ -979,6 +1031,49 @@ func toolDefinitions() []toolDef {
 					"button":     map[string]any{"type": "string"},
 					"key":        map[string]any{"type": "string"},
 					"text":       map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_edit_file",
+			Description: "Apply a targeted exact search-and-replace edit to a file inside a sandbox without rewriting the whole file.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "path", "old_text", "new_text"},
+				"properties": map[string]any{
+					"sandbox_id":  map[string]any{"type": "string"},
+					"path":        map[string]any{"type": "string"},
+					"old_text":    map[string]any{"type": "string"},
+					"new_text":    map[string]any{"type": "string"},
+					"replace_all": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_search",
+			Description: "Search text or regex recursively inside a sandbox workspace (skips .git, node_modules, binary files).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id", "pattern"},
+				"properties": map[string]any{
+					"sandbox_id":  map[string]any{"type": "string"},
+					"pattern":     map[string]any{"type": "string"},
+					"path":        map[string]any{"type": "string"},
+					"regex":       map[string]any{"type": "boolean"},
+					"max_results": map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "sandbox_test",
+			Description: "Run the project's test suite in a sandbox (auto-detects go, pytest, npm, cargo) and return structured results with error hints.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"sandbox_id"},
+				"properties": map[string]any{
+					"sandbox_id": map[string]any{"type": "string"},
+					"framework":  map[string]any{"type": "string", "description": "auto, go, pytest, npm, or cargo"},
+					"target":     map[string]any{"type": "string"},
 				},
 			},
 		},
